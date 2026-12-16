@@ -1,0 +1,107 @@
+{
+  "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
+  "id": "file-manager",
+  "name": "File Manager",
+  "version": "0.1.0",
+  "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension.",
+  "author": "open-bot agent",
+  "repo": "OWNER/file-manager",
+  "category": "utilities",
+  "tags": ["files", "explorer", "windows", "upload", "preview"],
+  "files": [
+    { "name": "server.ts", "source": "server/server.ts", "exec": true },
+    { "name": "index.html", "source": "server/index.html", "exec": false },
+    { "name": "app.ts", "source": "server/app.ts", "exec": false },
+    { "name": "viewer.ts", "source": "server/viewer.ts", "exec": false },
+    { "name": "styles.css", "source": "server/styles.css", "exec": false },
+    { "name": "tour.json", "source": "tour.json", "exec": false }
+  ],
+  "configs": [
+    {
+      "key": "root",
+      "label": "Dossier racine (chemin absolu sur le bureau)",
+      "def": "/home/agent/workspace",
+      "type": "string"
+    }
+  ],
+  "dashboard": {
+    "pages": {
+      "entry": "server.ts",
+      "ui": "server/index.html"
+    },
+    "tabs": [
+      {
+        "id": "files",
+        "title": "Fichiers",
+        "icon": "dashboard",
+        "kind": "app"
+      }
+    ],
+    "tours": [
+      {
+        "id": "fm-tour",
+        "title": "Découvrir le gestionnaire de fichiers",
+        "source": "tour.json",
+        "trigger": "first-open"
+      }
+    ],
+    "tourTargets": [
+      {
+        "page": "app:files",
+        "target": "toolbar.new-folder",
+        "purpose": "Créer un dossier dans le dossier courant.",
+        "behavior": "Ouvre une boîte de nom, puis crée le dossier à la validation.",
+        "action": "click",
+        "risk": "write",
+        "keywords": ["dossier", "nouveau", "créer"],
+        "example": "Vacances"
+      },
+      {
+        "page": "app:files",
+        "target": "toolbar.upload",
+        "purpose": "Importer des fichiers depuis cet ordinateur vers le dossier courant.",
+        "behavior": "Ouvre le sélecteur de fichiers ; le drop depuis l'OS fait la même chose.",
+        "action": "click",
+        "risk": "write",
+        "keywords": ["importer", "téléverser", "upload"]
+      },
+      {
+        "page": "app:files",
+        "target": "toolbar.download",
+        "purpose": "Télécharger le fichier sélectionné.",
+        "behavior": "Enregistre une copie du fichier sélectionné (un seul fichier à la fois).",
+        "action": "click",
+        "risk": "none",
+        "keywords": ["télécharger", "download", "copie"]
+      },
+      {
+        "page": "app:files",
+        "target": "address.search",
+        "purpose": "Filtrer les éléments du dossier courant par nom.",
+        "behavior": "Filtre la liste en direct ; le filtre se réinitialise en changeant de dossier.",
+        "action": "input",
+        "risk": "none",
+        "keywords": ["recherche", "filtre", "trouver"],
+        "example": "rapport"
+      },
+      {
+        "page": "app:files",
+        "target": "toolbar.view",
+        "purpose": "Basculer entre icônes et affichage détaillé.",
+        "behavior": "Change le mode d'affichage de la liste de fichiers.",
+        "action": "click",
+        "risk": "none",
+        "keywords": ["affichage", "vue", "liste", "icônes"]
+      },
+      {
+        "page": "app:files",
+        "target": "pane.files",
+        "purpose": "Parcourir, sélectionner et ouvrir fichiers et dossiers.",
+        "behavior": "Clic sélectionne, double-clic ouvre, clic droit ouvre le menu contextuel ; glisser-déposer déplace ou copie (Ctrl) ; déposer des fichiers de l'OS les importe.",
+        "action": "observe",
+        "risk": "none",
+        "keywords": ["fichiers", "dossiers", "glisser"]
+      }
+    ]
+  }
+}

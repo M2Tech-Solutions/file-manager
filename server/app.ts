@@ -1,0 +1,885 @@
+// Browser app: a Windows-11-style file explorer.
+// Talks to the page server with relative fetches only ("api/…") — the
+// dashboard proxies this page under /api/pages/<pluginId>/.
+
+import { kindOf, openViewer, fmtSize } from "./viewer.ts"
+
+type Entry = { name: string; dir: boolean; size: number; mtime: number }
+type Clip = { op: "copy" | "cut"; paths: string[] } | null
+
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+
+const fmtSizeOf = (bytes: number) => fmtSize(bytes, S.lang)
+
+const S = {
+  cwd: "",
+  entries: [] as Entry[],
+  filtered: [] as Entry[],
+  sel: new Set<string>(),
+  clip: null as Clip,
+  hidden: false,
+  filter: "",
+  view: "grid" as "grid" | "list",
+  lang: "fr" as "fr" | "en",
+  hist: [""] as string[],
+  hi: 0,
+  rootDirs: [] as string[],
+  rootLabel: "workspace",
+  trunc: false,
+}
+
+const store = {
+  get(k: string): string | null {
+    try {
+      return localStorage.getItem(k)
+    } catch {
+      return null
+    }
+  },
+  set(k: string, v: string) {
+    try {
+      localStorage.setItem(k, v)
+    } catch {
+      /* opaque-origin frame */
+    }
+  },
+}
+
+const L: Record<string, { fr: string; en: string }> = {
+  appTitle: { fr: "Explorateur de fichiers", en: "File Explorer" },
+  newFolder: { fr: "Nouveau dossier", en: "New folder" },
+  cut: { fr: "Couper", en: "Cut" },
+  copy: { fr: "Copier", en: "Copy" },
+  paste: { fr: "Coller", en: "Paste" },
+  rename: { fr: "Renommer", en: "Rename" },
+  del: { fr: "Supprimer", en: "Delete" },
+  download: { fr: "Télécharger", en: "Download" },
+  upload: { fr: "Importer", en: "Upload" },
+  search: { fr: "Rechercher", en: "Search" },
+  items: { fr: "élément(s)", en: "item(s)" },
+  selected: { fr: "sélectionné(s)", en: "selected" },
+  empty: { fr: "Ce dossier est vide", en: "This folder is empty" },
+  name: { fr: "Nom", en: "Name" },
+  modified: { fr: "Modifié le", en: "Date modified" },
+  size: { fr: "Taille", en: "Size" },
+  type: { fr: "Type", en: "Type" },
+  typeFolder: { fr: "Dossier", en: "Folder" },
+  typeFile: { fr: "Fichier", en: "File" },
+  confirmDel: { fr: "Supprimer définitivement ?", en: "Delete permanently?" },
+  confirmDelHint: { fr: "Les éléments sélectionnés seront définitivement supprimés.", en: "The selected items will be permanently deleted." },
+  errExists: { fr: "Un élément du même nom existe déjà.", en: "An item with this name already exists." },
+  errPath: { fr: "Chemin refusé.", en: "Path refused." },
+  errNotFound: { fr: "Élément introuvable.", en: "Item not found." },
+  errInvalid: { fr: "Opération impossible.", en: "Operation failed." },
+  noResults: { fr: "Aucun résultat pour « {q} »", en: "No results for “{q}”" },
+  truncNote: { fr: "liste tronquée", en: "list truncated" },
+  loading: { fr: "Chargement…", en: "Loading…" },
+  nameField: { fr: "Nom :", en: "Name:" },
+  create: { fr: "Créer", en: "Create" },
+  save: { fr: "Enregistrer", en: "Save" },
+  cancel: { fr: "Annuler", en: "Cancel" },
+  open: { fr: "Ouvrir", en: "Open" },
+  dropHere: { fr: "Déposez les fichiers pour les importer", en: "Drop files to upload" },
+  uploading: { fr: "Import en cours…", en: "Uploading…" },
+  uploaded: { fr: "Import terminé", en: "Upload complete" },
+  importFailed: { fr: "Import : échec pour certains fichiers", en: "Upload: some files failed" },
+  hiddenItems: { fr: "Éléments masqués", en: "Hidden items" },
+  listView: { fr: "Affichage détaillé", en: "Details view" },
+  gridView: { fr: "Affichage icônes", en: "Icons view" },
+  selectAll: { fr: "Tout sélectionner", en: "Select all" },
+  workspace: { fr: "Espace de travail", en: "Workspace" },
+  home: { fr: "Accueil", en: "Home" },
+  back: { fr: "Précédent", en: "Back" },
+  fwd: { fr: "Suivant", en: "Forward" },
+  updir: { fr: "Dossier parent", en: "Parent folder" },
+}
+const t = (k: string) => L[k]?.[S.lang] ?? k
+
+// ---------- icons ----------
+const svg = (inner: string, stroke = true) =>
+  `<svg viewBox="0 0 24 24" ${stroke ? 'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"' : 'aria-hidden="true"'}>${inner}</svg>`
+const ICONS: Record<string, string> = {
+  back: svg('<path d="M15 5l-7 7 7 7"/>'),
+  fwd: svg('<path d="M9 5l7 7-7 7"/>'),
+  updir: svg('<path d="M12 19V6M6 11l6-6 6 6"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  cut: svg('<circle cx="6.5" cy="7" r="2.2"/><circle cx="6.5" cy="17" r="2.2"/><path d="M8.4 8.5L20 19M8.4 15.5L20 5"/>'),
+  copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 14.5V6a2 2 0 0 1 2-2h8.5"/>'),
+  paste: svg('<rect x="5" y="4.5" width="14" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6"/>'),
+  pencil: svg('<path d="M16.5 3.5l4 4L8 20l-5 1 1-5L16.5 3.5z"/>'),
+  trash: svg('<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13.5h9l1-13.5M10 11v6M14 11v6"/>'),
+  down: svg('<path d="M12 4v11M6.5 10.5L12 16l5.5-5.5M5 20h14"/>'),
+  upload: svg('<path d="M12 15V4M6.5 8.5L12 3l5.5 5.5M5 20h14"/>'),
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20.5 20.5L16 16"/>'),
+  grid: svg('<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>'),
+  list: svg('<path d="M4 6h16M4 12h16M4 18h16"/>'),
+  eye: svg('<path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'),
+  home: svg('<path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1v-9z"/>'),
+}
+const folderSvg =
+  '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 9h13.5l4 5H43a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z" fill="#f7c74f"/><path d="M3 16h42v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V16z" fill="#ffd977"/></svg>'
+const sheetSvg =
+  '<path d="M10 4h20l10 10v30H10V4z" fill="#fbfdff" stroke="#b6bfcc" stroke-width="1.5"/><path d="M30 4v10h10" fill="#e6ebf3" stroke="#b6bfcc" stroke-width="1.5"/>'
+const sheetIcon = (badge: string) => `<svg viewBox="0 0 48 48" aria-hidden="true">${sheetSvg}${badge}</svg>`
+ICONS.folder = folderSvg
+const BADGE: Partial<Record<ReturnType<typeof kindOf>, string>> = {
+  image: '<g fill="#2e8a4f"><rect x="13" y="14" width="22" height="20" rx="2" fill="#eaf6ee"/><circle cx="19.5" cy="20.5" r="2.2"/><path d="M15 32l6.5-7.5 4.5 4.5 4-4.5L36 32z" stroke="none"/></g>',
+  video: '<g><rect x="13" y="15" width="22" height="18" rx="2.5" fill="#6b4fd8"/><path d="M22 20l7 4-7 4z" fill="#fff"/></g>',
+  audio: '<g fill="#0b62c4"><circle cx="19" cy="30" r="3.2"/><rect x="21" y="16" width="2.4" height="14" rx="1.2"/><path d="M23.4 16c3 .6 5 2 5.6 4.6-2-.8-3.6-1-5.6-1z"/></g>',
+  pdf: '<text x="24" y="31" font-size="11" font-weight="700" fill="#c42b1c" text-anchor="middle">PDF</text>',
+  text: '<text x="24" y="32" font-size="13" font-weight="600" fill="#0b62c4" text-anchor="middle">Aa</text>',
+  binary: '<g fill="none" stroke="#8a93a0" stroke-width="2"><path d="M24 15l8 4.5v9L24 33l-8-4.5v-9z"/><path d="M16 19.5l8 4.5 8-4.5M24 24v9"/></g>',
+}
+function fileIcon(e: Entry): string {
+  if (e.dir) return `<span class="ic ic-40">${folderSvg}</span>`
+  return `<span class="ic ic-40">${sheetIcon(BADGE[kindOf(e.name)] ?? "")}</span>`
+}
+
+// ---------- api ----------
+const enc = encodeURIComponent
+async function api<T = Record<string, unknown>>(path: string, opts?: RequestInit): Promise<T> {
+  const res = await fetch(path, opts)
+  const data = (await res.json().catch(() => ({}))) as { error?: string }
+  if (!res.ok || data.error) throw new Error(data.error || res.statusText)
+  return data as T
+}
+
+// ---------- format ----------
+function fmtDate(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat(S.lang === "fr" ? "fr-CA" : "en-CA", { dateStyle: "short", timeStyle: "short" }).format(new Date(ms))
+  } catch {
+    return String(ms)
+  }
+}
+/** Map stable server error strings to localized toast text. */
+function trErr(m: string): string {
+  if (m.includes("exists")) return t("errExists")
+  if (m.includes("refused") || m.includes("owner")) return t("errPath")
+  if (m.includes("not found")) return t("errNotFound")
+  if (m.includes("invalid") || m.includes("failed") || m.includes("no ")) return t("errInvalid")
+  return m
+}
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string)
+const relPath = (name: string) => (S.cwd ? `${S.cwd}/${name}` : name)
+const parentOf = (rel: string) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "")
+
+// ---------- modals ----------
+let modalClose: (() => void) | null = null
+function showModal(win: HTMLElement, onClose?: () => void): () => void {
+  const ov = document.createElement("div")
+  ov.className = "modal-ov"
+  ov.append(win)
+  el("modals").append(ov)
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    ov.remove()
+    if (modalClose === close) modalClose = null
+    onClose?.()
+  }
+  modalClose = close
+  ov.addEventListener("mousedown", (e) => {
+    if (e.target === ov) close()
+  })
+  return close
+}
+const closeModal = () => modalClose?.()
+const modalOpen = () => modalClose !== null
+
+function promptDialog(title: string, okText: string, value = ""): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const win = document.createElement("div")
+    win.className = "dialog"
+    win.innerHTML = `<div class="dialog-title"></div>
+      <div class="dialog-body"><label></label><input class="dinput" spellcheck="false" /></div>
+      <div class="dialog-foot"><button class="btn" data-a="cancel"></button><button class="btn primary" data-a="ok"></button></div>`
+    ;(win.querySelector(".dialog-title") as HTMLElement).textContent = title
+    ;(win.querySelector("label") as HTMLElement).textContent = t("nameField")
+    const input = win.querySelector(".dinput") as HTMLInputElement
+    input.value = value
+    ;(win.querySelector('[data-a="cancel"]') as HTMLElement).textContent = t("cancel")
+    ;(win.querySelector('[data-a="ok"]') as HTMLElement).textContent = okText
+    const close = showModal(win, () => {
+      if (!settled) {
+        settled = true
+        resolve(null)
+      }
+    })
+    const done = (v: string | null) => {
+      if (settled) return
+      settled = true
+      close()
+      resolve(v)
+    }
+    win.querySelector('[data-a="cancel"]')?.addEventListener("click", () => done(null))
+    win.querySelector('[data-a="ok"]')?.addEventListener("click", () => done(input.value.trim()))
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") done(input.value.trim())
+    })
+    input.focus()
+    input.select()
+  })
+}
+
+function confirmDialog(title: string, text: string, okText: string, danger = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const win = document.createElement("div")
+    win.className = "dialog"
+    win.innerHTML = `<div class="dialog-title"></div><div class="dialog-body"><p class="dtext"></p></div>
+      <div class="dialog-foot"><button class="btn" data-a="cancel"></button><button class="btn ${danger ? "danger" : "primary"}" data-a="ok"></button></div>`
+    ;(win.querySelector(".dialog-title") as HTMLElement).textContent = title
+    ;(win.querySelector(".dtext") as HTMLElement).textContent = text
+    ;(win.querySelector('[data-a="cancel"]') as HTMLElement).textContent = t("cancel")
+    ;(win.querySelector('[data-a="ok"]') as HTMLElement).textContent = okText
+    const close = showModal(win, () => {
+      if (!settled) {
+        settled = true
+        resolve(false)
+      }
+    })
+    const done = (v: boolean) => {
+      if (settled) return
+      settled = true
+      close()
+      resolve(v)
+    }
+    win.querySelector('[data-a="cancel"]')?.addEventListener("click", () => done(false))
+    win.querySelector('[data-a="ok"]')?.addEventListener("click", () => done(true))
+  })
+}
+
+// ---------- toasts ----------
+function toast(msg: string, kind: "" | "err" = ""): void {
+  const box = el("toasts")
+  const d = document.createElement("div")
+  d.className = `toast${kind ? " " + kind : ""}`
+  d.textContent = msg
+  box.append(d)
+  setTimeout(() => d.remove(), 2600)
+}
+
+// ---------- state helpers ----------
+function visible(): Entry[] {
+  const f = S.filter.toLowerCase()
+  const out = S.entries.filter((e) => (S.hidden || !e.name.startsWith(".")) && (!f || e.name.toLowerCase().includes(f)))
+  out.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, S.lang === "fr" ? "fr" : "en")))
+  return out
+}
+
+// ---------- render ----------
+function render(): void {
+  renderCrumbs()
+  renderSidebar()
+  renderFiles()
+  renderToolbar()
+  renderStatus()
+  const back = el("btn-back") as HTMLButtonElement
+  const fwd = el("btn-fwd") as HTMLButtonElement
+  back.disabled = S.hi <= 0
+  fwd.disabled = S.hi >= S.hist.length - 1
+}
+
+function renderCrumbs(): void {
+  const crumbs = el("crumbs")
+  const parts = S.cwd ? S.cwd.split("/") : []
+  const segs = [{ rel: "", name: S.rootLabel }, ...parts.map((p, i) => ({ rel: parts.slice(0, i + 1).join("/"), name: p }))]
+  crumbs.innerHTML = segs
+    .map(
+      (s, i) =>
+        `<button class="crumb${i === segs.length - 1 ? " last" : ""}" data-crumb="${enc(s.rel)}" data-drop="${enc(s.rel)}">${esc(s.name)}</button>${
+          i < segs.length - 1 ? '<span class="chev">›</span>' : ""
+        }`,
+    )
+    .join("")
+}
+
+function renderSidebar(): void {
+  const sb = el("sidebar")
+  let html = `<div class="sb-head">${esc(t("workspace"))} · ${esc(S.rootLabel)}</div>`
+  html += `<div class="sb-item${S.cwd === "" ? " active" : ""}" data-dir="" data-drop=""><span class="ic ic-18">${ICONS.home}</span>${esc(t("home"))}</div>`
+  for (const d of S.rootDirs) {
+    const rel = d
+    html += `<div class="sb-item${S.cwd === rel ? " active" : ""}" data-dir="${enc(rel)}" data-drop="${enc(rel)}"><span class="ic ic-18">${folderSvg}</span>${esc(d)}</div>`
+  }
+  sb.innerHTML = html
+}
+
+function renderFiles(): void {
+  const box = el("files")
+  const scroll = box.scrollTop
+  S.filtered = visible()
+  const cutCls = (n: string) => (S.clip?.op === "cut" && S.clip.paths.includes(relPath(n)) ? " cut" : "")
+  if (S.filtered.length === 0) {
+    box.className = `files ${S.view}`
+    box.innerHTML = `<div class="empty">${esc(S.filter ? t("noResults").replace("{q}", S.filter) : t("empty"))}</div>`
+    return
+  }
+  if (S.view === "grid") {
+    box.className = "files grid"
+    box.innerHTML = S.filtered
+      .map((e, i) => {
+        const cls = S.sel.has(e.name) ? " selected" : ""
+        return `<div class="tile${cls}${cutCls(e.name)}" draggable="true" data-i="${i}" data-drop="${e.dir ? enc(relPath(e.name)) : ""}" aria-selected="${S.sel.has(e.name)}">${fileIcon(e)}<span class="tile-name">${esc(e.name)}</span></div>`
+      })
+      .join("")
+  } else {
+    box.className = "files list"
+    const rows = S.filtered
+      .map((e, i) => {
+        const kind = e.dir ? t("typeFolder") : t("typeFile")
+        const cls = S.sel.has(e.name) ? " selected" : ""
+        return `<div class="lrow${cls}${cutCls(e.name)}" draggable="true" data-i="${i}" data-drop="${e.dir ? enc(relPath(e.name)) : ""}" aria-selected="${S.sel.has(e.name)}">
+          <span class="lname">${fileIcon(e).replace('ic-40', 'ic-18')}<span class="ln">${esc(e.name)}</span></span>
+          <span class="cell muted">${fmtDate(e.mtime)}</span>
+          <span class="cell muted">${e.dir ? "" : fmtSizeOf(e.size)}</span>
+          <span class="cell muted">${esc(kind)}</span></div>`
+      })
+      .join("")
+    box.innerHTML = `<div class="lrow lhead"><span class="lname">${esc(t("name"))}</span><span class="cell">${esc(t("modified"))}</span><span class="cell">${esc(t("size"))}</span><span class="cell">${esc(t("type"))}</span></div>${rows}`
+  }
+  box.scrollTop = scroll
+}
+
+function renderToolbar(): void {
+  const set = (id: string, dis: boolean) => ((el(id) as HTMLButtonElement).disabled = dis)
+  const n = S.sel.size
+  const oneFile = n === 1 && !S.entries.find((e) => e.name === [...S.sel][0])?.dir
+  set("btn-new", false)
+  set("btn-cut", n === 0)
+  set("btn-copy", n === 0)
+  set("btn-paste", !S.clip)
+  set("btn-rename", n !== 1)
+  set("btn-del", n === 0)
+  set("btn-download", !oneFile)
+  const bv = el("btn-view")
+  bv.innerHTML = `<span class="ic ic-18">${S.view === "grid" ? ICONS.list : ICONS.grid}</span>`
+  bv.title = S.view === "grid" ? t("listView") : t("gridView")
+  const bh = el("btn-hidden")
+  bh.innerHTML = `<span class="ic ic-18" style="${S.hidden ? "" : "opacity:.45"}">${ICONS.eye}</span>`
+  bh.title = t("hiddenItems")
+}
+
+function renderStatus(): void {
+  el("st-left").textContent = `${S.filtered.length} ${t("items")}${S.trunc ? ` — ${t("truncNote")}` : ""}`
+  el("st-right").textContent = S.sel.size ? `${S.sel.size} ${t("selected")}` : ""
+}
+
+// ---------- navigation ----------
+async function load(): Promise<void> {
+  try {
+    const d = await api<{ entries: Entry[]; truncated?: boolean }>(`api/list?path=${enc(S.cwd)}`)
+    S.entries = d.entries
+    S.trunc = d.truncated === true
+    if (S.cwd === "") S.rootDirs = d.entries.filter((e) => e.dir).map((e) => e.name)
+    if (S.sel.size) for (const n of [...S.sel]) if (!d.entries.some((e) => e.name === n)) S.sel.delete(n)
+    render()
+  } catch (e) {
+    toast(trErr(String((e as Error).message || e)), "err")
+  }
+}
+
+function navigate(rel: string, push = true): void {
+  S.cwd = rel
+  S.sel.clear()
+  S.filter = ""
+  ;(el("search") as HTMLInputElement).value = ""
+  if (push) {
+    S.hist = S.hist.slice(0, S.hi + 1)
+    S.hist.push(rel)
+    S.hi = S.hist.length - 1
+  }
+  load()
+}
+
+// ---------- actions ----------
+function openEntry(e: Entry): void {
+  if (e.dir) navigate(relPath(e.name))
+  else openViewer(relPath(e.name), e.name, S.lang, { showModal, download })
+}
+
+async function downloadRel(rel: string, name: string): Promise<void> {
+  try {
+    const res = await fetch(`api/download?path=${enc(rel)}`)
+    if (!res.ok) throw new Error(res.statusText)
+    const blob = await res.blob()
+    const a = document.createElement("a")
+    a.href = URL.createObjectURL(blob)
+    a.download = name
+    document.body.append(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 30_000)
+  } catch (e) {
+    toast(trErr(String((e as Error).message || e)), "err")
+  }
+}
+
+function download(): void {
+  const name = [...S.sel][0]
+  if (name) downloadRel(relPath(name), name)
+}
+
+async function uploadFiles(files: File[], dir: string): Promise<void> {
+  if (files.length === 0) return
+  const prog = document.createElement("div")
+  prog.className = "toast"
+  el("toasts").append(prog)
+  const saved: string[] = []
+  const errors: string[] = []
+  for (let i = 0; i < files.length; i++) {
+    prog.textContent = `${t("uploading")} (${i + 1}/${files.length})`
+    const fd = new FormData()
+    fd.append("dir", dir)
+    fd.append("files", files[i])
+    try {
+      const r = await api<{ saved: string[] }>("api/upload", { method: "POST", body: fd })
+      saved.push(...r.saved)
+    } catch {
+      errors.push(files[i].name)
+    }
+  }
+  prog.remove()
+  if (dir === S.cwd || parentOf(dir) === S.cwd || dir === "") await load()
+  toast(errors.length ? `${t("importFailed")} : ${errors.slice(0, 3).join(", ")}` : `${t("uploaded")} (${saved.length})`, errors.length ? "err" : "")
+}
+
+async function transferTo(op: "copy" | "move", paths: string[], to: string): Promise<void> {
+  try {
+    await api("api/transfer", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op, paths, to }),
+    })
+    if (op === "move" && S.clip) {
+      S.clip.paths = S.clip.paths.filter((p) => !paths.includes(p))
+      if (S.clip.paths.length === 0) S.clip = null
+    }
+    if (to === S.cwd || paths.some((p) => parentOf(p) === S.cwd) || parentOf(to) === S.cwd) await load()
+    else renderToolbar()
+  } catch (e) {
+    toast(trErr(String((e as Error).message || e)), "err")
+  }
+}
+
+const selPaths = (): string[] => [...S.sel].map(relPath)
+
+function cutCopy(op: "copy" | "cut"): void {
+  if (S.sel.size === 0) return
+  S.clip = { op, paths: selPaths() }
+  renderToolbar()
+  renderFiles()
+}
+
+function paste(): void {
+  if (!S.clip) return
+  const op = S.clip.op === "cut" ? "move" : "copy"
+  const paths = [...S.clip.paths]
+  transferTo(op, paths, S.cwd)
+}
+
+async function doDelete(): Promise<void> {
+  if (S.sel.size === 0) return
+  const ok = await confirmDialog(t("confirmDel"), `${S.sel.size} ${t("items")} — ${t("confirmDelHint")}`, t("del"), true)
+  if (!ok) return
+  try {
+    await api("api/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ paths: selPaths() }),
+    })
+    S.sel.clear()
+    await load()
+  } catch (e) {
+    toast(trErr(String((e as Error).message || e)), "err")
+  }
+}
+
+async function doRename(): Promise<void> {
+  const old = [...S.sel][0]
+  if (!old || S.sel.size !== 1) return
+  const name = await promptDialog(t("rename"), t("save"), old)
+  if (!name || name === old) return
+  try {
+    await api("api/rename", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: relPath(old), name }),
+    })
+    S.sel.clear()
+    await load()
+  } catch (e) {
+    toast(trErr(String((e as Error).message || e)), "err")
+  }
+}
+
+async function doNewFolder(): Promise<void> {
+  const name = await promptDialog(t("newFolder"), t("create"))
+  if (!name) return
+  try {
+    await api("api/mkdir", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ dir: S.cwd, name }),
+    })
+    await load()
+  } catch (e) {
+    toast(trErr(String((e as Error).message || e)), "err")
+  }
+}
+
+// ---------- context menu ----------
+function showCtx(x: number, y: number, items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep">): void {
+  const m = el("ctx")
+  m.innerHTML = items
+    .map((it) => (it === "sep" ? '<div class="ctx-sep"></div>' : `<div class="ctx-i${it.danger ? " danger" : ""}"><span class="ic ic-16">${it.ico ? ICONS[it.ico] ?? "" : ""}</span><span></span></div>`))
+    .join("")
+  const rows = m.querySelectorAll<HTMLElement>(".ctx-i")
+  let k = 0
+  for (const it of items) {
+    if (it === "sep") continue
+    const row = rows[k++]
+    ;(row.lastElementChild as HTMLElement).textContent = it.l
+    row.addEventListener("click", () => {
+      hideCtx()
+      it.fn?.()
+    })
+  }
+  m.hidden = false
+  const r = m.getBoundingClientRect()
+  m.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`
+  m.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`
+}
+const hideCtx = () => {
+  el("ctx").hidden = true
+}
+
+function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> {
+  const items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> = [{ l: t("open"), ico: "grid", fn: () => openEntry(e) }]
+  if (!e.dir) items.push({ l: t("download"), ico: "down", fn: () => downloadRel(relPath(e.name), e.name) })
+  items.push("sep", { l: t("cut"), ico: "cut", fn: () => cutCopy("cut") }, { l: t("copy"), ico: "copy", fn: () => cutCopy("copy") })
+  if (S.sel.size === 1) items.push({ l: t("rename"), ico: "pencil", fn: doRename })
+  items.push("sep", { l: t("del"), ico: "trash", fn: doDelete, danger: true })
+  return items
+}
+
+function ctxForEmpty(): Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> {
+  return [
+    { l: t("paste"), ico: "paste", fn: paste },
+    "sep" as const,
+    { l: t("newFolder"), ico: "plus", fn: doNewFolder },
+    { l: t("selectAll"), fn: () => selectAll() },
+  ]
+}
+
+function selectAll(): void {
+  for (const e of S.filtered) S.sel.add(e.name)
+  renderFiles()
+  renderStatus()
+  renderToolbar()
+}
+
+// ---------- events ----------
+function bind(): void {
+  const files = el("files")
+
+  files.addEventListener("click", (e) => {
+    const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
+    if (!tgt) {
+      S.sel.clear()
+      renderFiles()
+      renderStatus()
+      renderToolbar()
+      return
+    }
+    const i = Number(tgt.dataset.i)
+    const entry = S.filtered[i]
+    if (!entry) return
+    if (e.shiftKey && S.sel.size) {
+      const last = [...S.sel][S.sel.size - 1]
+      const a = S.filtered.findIndex((x) => x.name === last)
+      const lo = Math.min(a, i)
+      const hi = Math.max(a, i)
+      S.sel.clear()
+      for (let k = lo; k <= hi; k++) S.sel.add(S.filtered[k].name)
+    } else if (e.ctrlKey || e.metaKey) {
+      if (S.sel.has(entry.name)) S.sel.delete(entry.name)
+      else S.sel.add(entry.name)
+    } else {
+      S.sel.clear()
+      S.sel.add(entry.name)
+    }
+    renderFiles()
+    renderStatus()
+    renderToolbar()
+  })
+
+  files.addEventListener("dblclick", (e) => {
+    const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
+    if (!tgt) return
+    const entry = S.filtered[Number(tgt.dataset.i)]
+    if (entry) openEntry(entry)
+  })
+
+  files.addEventListener("contextmenu", (e) => {
+    e.preventDefault()
+    const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
+    if (tgt) {
+      const entry = S.filtered[Number(tgt.dataset.i)]
+      if (!entry) return
+      if (!S.sel.has(entry.name)) {
+        S.sel.clear()
+        S.sel.add(entry.name)
+        renderFiles()
+        renderStatus()
+        renderToolbar()
+      }
+      showCtx(e.clientX, e.clientY, ctxForEntry(entry))
+    } else {
+      S.sel.clear()
+      renderFiles()
+      renderStatus()
+      renderToolbar()
+      showCtx(e.clientX, e.clientY, ctxForEmpty())
+    }
+  })
+
+  // sidebar + breadcrumb navigation
+  const navZone = (zone: HTMLElement) =>
+    zone.addEventListener("click", (e) => {
+      const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-dir],[data-crumb]")
+      if (!tgt) return
+      navigate(decodeURIComponent(tgt.dataset.dir ?? tgt.dataset.crumb ?? ""))
+    })
+  navZone(el("sidebar"))
+  navZone(el("crumbs"))
+
+  // drag & drop (internal moves/copies + external file upload)
+  document.addEventListener("dragstart", (e) => {
+    const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
+    if (!tgt) return
+    const entry = S.filtered[Number(tgt.dataset.i)]
+    if (!entry) return
+    if (!S.sel.has(entry.name)) {
+      S.sel.clear()
+      S.sel.add(entry.name)
+      renderFiles()
+      renderStatus()
+      renderToolbar()
+    }
+    e.dataTransfer?.setData("application/x-fm", JSON.stringify({ from: S.cwd, paths: selPaths() }))
+    e.dataTransfer?.setData("text/plain", [...S.sel].join("\n"))
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = "copyMove"
+  })
+
+  let dropTarget: HTMLElement | null = null
+  const clearDrop = () => {
+    dropTarget?.classList.remove("drop")
+    dropTarget = null
+  }
+  document.addEventListener("dragover", (e) => {
+    const dt = e.dataTransfer
+    if (!dt) return
+    const internal = dt.types.includes("application/x-fm")
+    const isFiles = dt.types.includes("Files")
+    if (!internal && !isFiles) return
+    e.preventDefault()
+    dt.dropEffect = e.ctrlKey ? "copy" : internal ? "move" : "copy"
+    const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-drop]:not([data-drop=''])") ?? null
+    if (tgt !== dropTarget) {
+      clearDrop()
+      dropTarget = tgt
+      tgt?.classList.add("drop")
+    }
+    const ov = el("drop-ov")
+    if (isFiles && !internal) ov.hidden = false
+  })
+  document.addEventListener("dragleave", (e) => {
+    if (!e.relatedTarget) {
+      clearDrop()
+      el("drop-ov").hidden = true
+    }
+  })
+  window.addEventListener("dragend", () => {
+    clearDrop()
+    el("drop-ov").hidden = true
+  })
+  document.addEventListener("drop", (e) => {
+    const dt = e.dataTransfer
+    clearDrop()
+    el("drop-ov").hidden = true
+    if (!dt) return
+    const internal = dt.types.includes("application/x-fm")
+    if (internal) {
+      e.preventDefault()
+      const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-drop]")
+      const to = decodeURIComponent(tgt?.dataset.drop ?? "")
+      if (tgt && to !== "") {
+        try {
+          const d = JSON.parse(dt.getData("application/x-fm")) as { paths: string[] }
+          const paths = d.paths.filter((p) => p !== to && !to.startsWith(p + "/"))
+          if (paths.length) transferTo(e.ctrlKey ? "copy" : "move", paths, to)
+        } catch {
+          /* ignore malformed payload */
+        }
+      }
+      return
+    }
+    if (dt.files.length) {
+      e.preventDefault()
+      const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-drop]")
+      const to = tgt && tgt.dataset.drop ? decodeURIComponent(tgt.dataset.drop) : S.cwd
+      uploadFiles([...dt.files], to)
+    }
+  })
+
+  // toolbar
+  el("btn-new").addEventListener("click", doNewFolder)
+  el("btn-cut").addEventListener("click", () => cutCopy("cut"))
+  el("btn-copy").addEventListener("click", () => cutCopy("copy"))
+  el("btn-paste").addEventListener("click", paste)
+  el("btn-rename").addEventListener("click", doRename)
+  el("btn-del").addEventListener("click", doDelete)
+  el("btn-download").addEventListener("click", download)
+  el("btn-upload").addEventListener("click", () => (el("file-input") as HTMLInputElement).click())
+  el("file-input").addEventListener("change", (e) => {
+    const inp = e.target as HTMLInputElement
+    uploadFiles([...(inp.files ?? [])], S.cwd)
+    inp.value = ""
+  })
+  el("btn-view").addEventListener("click", () => {
+    S.view = S.view === "grid" ? "list" : "grid"
+    store.set("fm.view", S.view)
+    renderFiles()
+    renderToolbar()
+  })
+  el("btn-hidden").addEventListener("click", () => {
+    S.hidden = !S.hidden
+    renderFiles()
+    renderStatus()
+    renderToolbar()
+  })
+  el("btn-back").addEventListener("click", () => {
+    if (S.hi > 0) {
+      S.hi--
+      navigate(S.hist[S.hi], false)
+    }
+  })
+  el("btn-fwd").addEventListener("click", () => {
+    if (S.hi < S.hist.length - 1) {
+      S.hi++
+      navigate(S.hist[S.hi], false)
+    }
+  })
+  el("btn-up").addEventListener("click", () => {
+    const p = parentOf(S.cwd)
+    if (p !== S.cwd) navigate(p)
+  })
+  el("search").addEventListener("input", (e) => {
+    S.filter = (e.target as HTMLInputElement).value
+    renderFiles()
+    renderStatus()
+  })
+
+  // close context menu on any click / escape
+  document.addEventListener("click", (e) => {
+    if (!(e.target as HTMLElement).closest("#ctx")) hideCtx()
+  })
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideCtx()
+      closeModal()
+      el("drop-ov").hidden = true
+      return
+    }
+    if (modalOpen()) return
+    const inInput = e.target instanceof Element ? e.target.closest("input,textarea") : null
+    if (inInput) return
+    const mod = e.ctrlKey || e.metaKey
+    const k = e.key.toLowerCase()
+    if (mod && k === "c") {
+      e.preventDefault()
+      cutCopy("copy")
+    } else if (mod && k === "x") {
+      e.preventDefault()
+      cutCopy("cut")
+    } else if (mod && k === "v") {
+      e.preventDefault()
+      paste()
+    } else if (mod && k === "a") {
+      e.preventDefault()
+      selectAll()
+    } else if (e.key === "Delete") {
+      e.preventDefault()
+      doDelete()
+    } else if (e.key === "F2") {
+      e.preventDefault()
+      doRename()
+    } else if (e.key === "Enter" && S.sel.size) {
+      const entry = S.entries.find((x) => x.name === [...S.sel][0])
+      if (entry) openEntry(entry)
+    } else if (e.key === "Backspace") {
+      const p = parentOf(S.cwd)
+      if (p !== S.cwd) navigate(p)
+    } else if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+      e.preventDefault()
+      moveSel(e.key)
+    }
+  })
+}
+
+/** Roving arrow-key selection over the visible entries. */
+function moveSel(key: string): void {
+  const tiles = [...el("files").querySelectorAll<HTMLElement>("[data-i]")]
+  if (tiles.length === 0) return
+  let idx = S.filtered.findIndex((x) => x.name === [...S.sel][0])
+  let step: number
+  if (S.view === "list" || tiles.length === 1) {
+    step = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1
+  } else {
+    const firstTop = tiles[0].offsetTop
+    const cols = Math.max(1, tiles.filter((x) => x.offsetTop === firstTop).length)
+    step = key === "ArrowDown" ? cols : key === "ArrowUp" ? -cols : key === "ArrowRight" ? 1 : -1
+  }
+  idx = idx < 0 ? (step > 0 ? 0 : tiles.length - 1) : idx + step
+  idx = Math.max(0, Math.min(tiles.length - 1, idx))
+  S.sel.clear()
+  S.sel.add(S.filtered[idx].name)
+  renderFiles()
+  renderStatus()
+  renderToolbar()
+  el("files").querySelector<HTMLElement>(`[data-i="${idx}"]`)?.scrollIntoView({ block: "nearest" })
+}
+
+// ---------- boot ----------
+async function boot(): Promise<void> {
+  try {
+    const info = await api<{ lang: "fr" | "en"; root: string }>("api/info")
+    S.lang = info.lang === "en" ? "en" : "fr"
+    S.rootLabel = info.root || S.rootLabel
+  } catch {
+    /* defaults */
+  }
+  const savedView = store.get("fm.view")
+  if (savedView === "grid" || savedView === "list") S.view = savedView
+  document.documentElement.lang = S.lang
+  // static labels + accessibility names
+  for (const n of document.querySelectorAll<HTMLElement>("[data-l]")) n.textContent = t(n.dataset.l as string)
+  for (const n of document.querySelectorAll<HTMLElement>("[data-lp]")) n.setAttribute("placeholder", t(n.dataset.lp as string))
+  for (const n of document.querySelectorAll<HTMLElement>("[data-t]")) {
+    n.title = t(n.dataset.t as string)
+    n.setAttribute("aria-label", t(n.dataset.t as string))
+  }
+  for (const n of document.querySelectorAll<HTMLElement>("[data-ico]")) n.innerHTML = ICONS[n.dataset.ico as string] ?? ""
+  ;(el("search") as HTMLElement).setAttribute("aria-label", t("search"))
+  ;(el("tb-title") as HTMLElement).textContent = `${t("appTitle")} — ${S.rootLabel}`
+  document.title = `${t("appTitle")} — ${S.rootLabel}`
+  bind()
+  await load()
+}
+
+boot()

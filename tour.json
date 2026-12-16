@@ -1,0 +1,73 @@
+{
+  "id": "fm-tour",
+  "title": { "fr": "Découvrir le gestionnaire de fichiers", "en": "Discover the file manager" },
+  "version": 1,
+  "steps": [
+    {
+      "id": "pane",
+      "page": "app:files",
+      "target": "pane.files",
+      "title": { "fr": "Vos fichiers", "en": "Your files" },
+      "description": {
+        "fr": "Le panneau central liste les fichiers et dossiers de votre espace de travail. Un clic sélectionne, un double-clic ouvre.",
+        "en": "The central pane lists files and folders in your workspace. Click to select, double-click to open."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "sidebar",
+      "page": "app:files",
+      "target": "pane.sidebar",
+      "title": { "fr": "Accès rapide", "en": "Quick access" },
+      "description": {
+        "fr": "Les dossiers de premier niveau sont toujours à portée de clic dans le volet de gauche.",
+        "en": "First-level folders are always one click away in the left pane."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "newfolder",
+      "page": "app:files",
+      "target": "toolbar.new-folder",
+      "title": { "fr": "Nouveau dossier", "en": "New folder" },
+      "description": {
+        "fr": "Crée un dossier dans l'emplacement courant, comme dans l'Explorateur Windows.",
+        "en": "Creates a folder in the current location, like Windows Explorer."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "upload",
+      "page": "app:files",
+      "target": "toolbar.upload",
+      "title": { "fr": "Importer", "en": "Upload" },
+      "description": {
+        "fr": "Importe des fichiers depuis votre ordinateur. Astuce : vous pouvez aussi les glisser-déposer directement dans la fenêtre.",
+        "en": "Uploads files from your computer. Tip: you can also drag and drop them straight into the window."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "download",
+      "page": "app:files",
+      "target": "toolbar.download",
+      "title": { "fr": "Télécharger", "en": "Download" },
+      "description": {
+        "fr": "Sélectionnez un fichier puis téléchargez-le. Les types courants (images, vidéos, PDF, texte) s'ouvrent aussi dans un aperçu par double-clic.",
+        "en": "Select a file and download it. Common types (images, video, PDF, text) also open in a preview on double-click."
+      },
+      "highlight": "circle"
+    },
+    {
+      "id": "search",
+      "page": "app:files",
+      "target": "address.search",
+      "title": { "fr": "Rechercher", "en": "Search" },
+      "description": {
+        "fr": "Filtrez le dossier courant par nom ; la barre d'adresse au-dessus sert à naviguer entre les dossiers.",
+        "en": "Filter the current folder by name; the address bar above navigates between folders."
+      },
+      "highlight": "circle"
+    }
+  ]
+}

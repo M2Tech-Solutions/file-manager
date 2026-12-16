@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Explorateur de fichiers</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="fm" id="fm">
+      <div class="titlebar">
+        <span class="ic ic-16 tb-app" data-ico="folder" aria-hidden="true"></span>
+        <span class="tb-title" id="tb-title"></span>
+        <span class="tb-spacer"></span>
+        <button class="winbtn" id="win-min" aria-hidden="true" tabindex="-1">&#x2013;</button>
+        <button class="winbtn" id="win-max" aria-hidden="true" tabindex="-1">&#x25A1;</button>
+        <button class="winbtn win-x" id="win-close" aria-hidden="true" tabindex="-1">&#x2715;</button>
+      </div>
+
+      <div class="cmdbar" role="toolbar">
+        <button class="cmdbtn" id="btn-new" data-ob-tour="toolbar.new-folder">
+          <span class="ic ic-16" data-ico="plus"></span><span data-l="newFolder"></span>
+        </button>
+        <span class="sep" aria-hidden="true"></span>
+        <button class="cmdbtn icb" id="btn-cut" data-t="cut"><span class="ic ic-16" data-ico="cut"></span></button>
+        <button class="cmdbtn icb" id="btn-copy" data-t="copy"><span class="ic ic-16" data-ico="copy"></span></button>
+        <button class="cmdbtn icb" id="btn-paste" data-t="paste"><span class="ic ic-16" data-ico="paste"></span></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button class="cmdbtn icb" id="btn-rename" data-t="rename" data-ob-tour="toolbar.rename"><span class="ic ic-16" data-ico="pencil"></span></button>
+        <button class="cmdbtn icb" id="btn-del" data-t="del"><span class="ic ic-16" data-ico="trash"></span></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button class="cmdbtn" id="btn-download" data-ob-tour="toolbar.download">
+          <span class="ic ic-16" data-ico="down"></span><span data-l="download"></span>
+        </button>
+        <button class="cmdbtn" id="btn-upload" data-ob-tour="toolbar.upload">
+          <span class="ic ic-16" data-ico="upload"></span><span data-l="upload"></span>
+        </button>
+        <span class="flexsp" aria-hidden="true"></span>
+        <input id="file-input" type="file" multiple hidden />
+        <input id="search" data-lp="search" spellcheck="false" data-ob-tour="address.search" />
+        <button class="cmdbtn icb" id="btn-hidden" data-t="hiddenItems"><span class="ic ic-16" data-ico="eye"></span></button>
+        <button class="cmdbtn icb" id="btn-view" data-ob-tour="toolbar.view"><span class="ic ic-16" data-ico="list"></span></button>
+      </div>
+
+      <div class="layout">
+        <aside class="sidebar" id="sidebar" data-ob-tour="pane.sidebar"></aside>
+        <section class="main">
+          <div class="addr">
+            <button class="navbtn" id="btn-back" data-t="back" disabled><span class="ic ic-16" data-ico="back"></span></button>
+            <button class="navbtn" id="btn-fwd" data-t="fwd" disabled><span class="ic ic-16" data-ico="fwd"></span></button>
+            <button class="navbtn" id="btn-up" data-t="updir"><span class="ic ic-16" data-ico="updir"></span></button>
+            <div class="crumbs" id="crumbs" data-ob-tour="address.crumbs"></div>
+          </div>
+          <div id="files" class="files grid" tabindex="0" data-ob-tour="pane.files">
+            <div class="empty">Chargement…</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="statusbar">
+        <span id="st-left"></span>
+        <span id="st-right"></span>
+      </div>
+
+      <div id="ctx" class="ctxmenu" hidden></div>
+      <div id="drop-ov" class="drop-ov" hidden><div class="drop-box" data-l="dropHere"></div></div>
+      <div id="modals"></div>
+      <div id="toasts" aria-live="polite"></div>
+    </div>
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>
