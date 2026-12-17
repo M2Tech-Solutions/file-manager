@@ -2,7 +2,7 @@
   "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
   "id": "file-manager",
   "name": "File Manager",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension.",
   "author": "open-bot agent",
   "repo": "OWNER/file-manager",

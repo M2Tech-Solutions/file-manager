@@ -339,6 +339,7 @@ input {
   border: 1px solid transparent;
   cursor: default;
   min-width: 0;
+  touch-action: manipulation;
 }
 .tile:hover {
   background: var(--hover);
@@ -370,6 +371,7 @@ input {
   padding: 0 8px;
   border-radius: 4px;
   cursor: default;
+  touch-action: manipulation;
 }
 .lrow:hover {
   background: var(--hover);

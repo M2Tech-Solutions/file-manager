@@ -236,6 +236,7 @@ function toast(msg: string, kind: "" | "err" = ""): void {
 let lastSelClick = { name: "", t: 0 }
 let pendingRename: ReturnType<typeof setTimeout> | undefined
 let suppressClick = false
+let dblSuppressUntil = 0
 
 function visible(): Entry[] {
   const f = S.filter.toLowerCase()
@@ -706,14 +707,27 @@ function bind(): void {
     const i = Number(tgt.dataset.i)
     const entry = S.filtered[i]
     if (!entry) return
-    // Explorer behavior: a second, slow click on the selected item renames it
+    // Explorer timing on an already-selected item:
+    //   ≤400 ms  → double-click: open (detected from the click pair itself,
+    //              so it works even when the browser dblclick never fires —
+    //              touch screens, drag jitter, or shell interference)
+    //   >600 ms  → slow second click: inline rename
     const now = Date.now()
-    if (!e.shiftKey && !e.ctrlKey && !e.metaKey && S.sel.size === 1 && S.sel.has(entry.name) &&
-        lastSelClick.name === entry.name && now - lastSelClick.t > 600) {
-      lastSelClick = { name: entry.name, t: now }
-      clearTimeout(pendingRename)
-      pendingRename = setTimeout(() => startInlineRename(entry.name), 500)
-      return
+    if (!e.shiftKey && !e.ctrlKey && !e.metaKey && S.sel.size === 1 && S.sel.has(entry.name) && lastSelClick.name === entry.name) {
+      const dt = now - lastSelClick.t
+      if (dt <= 400) {
+        lastSelClick = { name: "", t: 0 }
+        clearTimeout(pendingRename)
+        dblSuppressUntil = Date.now() + 600
+        openEntry(entry)
+        return
+      }
+      if (dt > 600) {
+        lastSelClick = { name: entry.name, t: now }
+        clearTimeout(pendingRename)
+        pendingRename = setTimeout(() => startInlineRename(entry.name), 500)
+        return
+      }
     }
     clearTimeout(pendingRename)
     lastSelClick = { name: entry.name, t: now }
@@ -738,6 +752,8 @@ function bind(): void {
 
   files.addEventListener("dblclick", (e) => {
     clearTimeout(pendingRename)
+    // the click pair already opened it; ignore the browser's own dblclick
+    if (Date.now() < dblSuppressUntil) return
     const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
     if (!tgt) return
     const entry = S.filtered[Number(tgt.dataset.i)]
