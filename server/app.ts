@@ -26,6 +26,8 @@ const S = {
   rootDirs: [] as string[],
   rootLabel: "workspace",
   trunc: false,
+  sortKey: "name" as "name" | "mtime" | "size",
+  sortDir: 1 as 1 | -1,
 }
 
 const store = {
@@ -92,6 +94,8 @@ const L: Record<string, { fr: string; en: string }> = {
   back: { fr: "Précédent", en: "Back" },
   fwd: { fr: "Suivant", en: "Forward" },
   updir: { fr: "Dossier parent", en: "Parent folder" },
+  refresh: { fr: "Actualiser", en: "Refresh" },
+  newFolderDefault: { fr: "Nouveau dossier", en: "New folder" },
 }
 const t = (k: string) => L[k]?.[S.lang] ?? k
 
@@ -115,6 +119,7 @@ const ICONS: Record<string, string> = {
   list: svg('<path d="M4 6h16M4 12h16M4 18h16"/>'),
   eye: svg('<path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'),
   home: svg('<path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1v-9z"/>'),
+  refresh: svg('<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6M20.5 3.5v5h-5"/>'),
 }
 const folderSvg =
   '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 9h13.5l4 5H43a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z" fill="#f7c74f"/><path d="M3 16h42v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V16z" fill="#ffd977"/></svg>'
@@ -189,42 +194,6 @@ function showModal(win: HTMLElement, onClose?: () => void): () => void {
 const closeModal = () => modalClose?.()
 const modalOpen = () => modalClose !== null
 
-function promptDialog(title: string, okText: string, value = ""): Promise<string | null> {
-  return new Promise((resolve) => {
-    let settled = false
-    const win = document.createElement("div")
-    win.className = "dialog"
-    win.innerHTML = `<div class="dialog-title"></div>
-      <div class="dialog-body"><label></label><input class="dinput" spellcheck="false" /></div>
-      <div class="dialog-foot"><button class="btn" data-a="cancel"></button><button class="btn primary" data-a="ok"></button></div>`
-    ;(win.querySelector(".dialog-title") as HTMLElement).textContent = title
-    ;(win.querySelector("label") as HTMLElement).textContent = t("nameField")
-    const input = win.querySelector(".dinput") as HTMLInputElement
-    input.value = value
-    ;(win.querySelector('[data-a="cancel"]') as HTMLElement).textContent = t("cancel")
-    ;(win.querySelector('[data-a="ok"]') as HTMLElement).textContent = okText
-    const close = showModal(win, () => {
-      if (!settled) {
-        settled = true
-        resolve(null)
-      }
-    })
-    const done = (v: string | null) => {
-      if (settled) return
-      settled = true
-      close()
-      resolve(v)
-    }
-    win.querySelector('[data-a="cancel"]')?.addEventListener("click", () => done(null))
-    win.querySelector('[data-a="ok"]')?.addEventListener("click", () => done(input.value.trim()))
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") done(input.value.trim())
-    })
-    input.focus()
-    input.select()
-  })
-}
-
 function confirmDialog(title: string, text: string, okText: string, danger = false): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
@@ -264,10 +233,22 @@ function toast(msg: string, kind: "" | "err" = ""): void {
 }
 
 // ---------- state helpers ----------
+let lastSelClick = { name: "", t: 0 }
+let pendingRename: ReturnType<typeof setTimeout> | undefined
+let suppressClick = false
+
 function visible(): Entry[] {
   const f = S.filter.toLowerCase()
   const out = S.entries.filter((e) => (S.hidden || !e.name.startsWith(".")) && (!f || e.name.toLowerCase().includes(f)))
-  out.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, S.lang === "fr" ? "fr" : "en")))
+  const cmp = S.lang === "fr" ? "fr" : "en"
+  out.sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1
+    let r = 0
+    if (S.sortKey === "mtime") r = a.mtime - b.mtime
+    else if (S.sortKey === "size") r = a.size - b.size
+    else r = a.name.localeCompare(b.name, cmp)
+    return r * S.sortDir
+  })
   return out
 }
 
@@ -329,6 +310,13 @@ function renderFiles(): void {
       .join("")
   } else {
     box.className = "files list"
+    const arrow = (k: string) => (S.sortKey === k ? (S.sortDir === 1 ? " ▾" : " ▴") : "")
+    const sorted = (k: string) => (S.sortKey === k ? " sorted" : "")
+    const head = `<div class="lrow lhead">
+      <span class="lname hsort${sorted("name")}" data-sort="name">${esc(t("name"))}${arrow("name")}</span>
+      <span class="cell hsort${sorted("mtime")}" data-sort="mtime">${esc(t("modified"))}${arrow("mtime")}</span>
+      <span class="cell hsort${sorted("size")}" data-sort="size">${esc(t("size"))}${arrow("size")}</span>
+      <span class="cell">${esc(t("type"))}</span></div>`
     const rows = S.filtered
       .map((e, i) => {
         const kind = e.dir ? t("typeFolder") : t("typeFile")
@@ -340,7 +328,7 @@ function renderFiles(): void {
           <span class="cell muted">${esc(kind)}</span></div>`
       })
       .join("")
-    box.innerHTML = `<div class="lrow lhead"><span class="lname">${esc(t("name"))}</span><span class="cell">${esc(t("modified"))}</span><span class="cell">${esc(t("size"))}</span><span class="cell">${esc(t("type"))}</span></div>${rows}`
+    box.innerHTML = head + rows
   }
   box.scrollTop = scroll
 }
@@ -499,27 +487,17 @@ async function doDelete(): Promise<void> {
   }
 }
 
-async function doRename(): Promise<void> {
+function doRename(): void {
   const old = [...S.sel][0]
   if (!old || S.sel.size !== 1) return
-  const name = await promptDialog(t("rename"), t("save"), old)
-  if (!name || name === old) return
-  try {
-    await api("api/rename", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: relPath(old), name }),
-    })
-    S.sel.clear()
-    await load()
-  } catch (e) {
-    toast(trErr(String((e as Error).message || e)), "err")
-  }
+  startInlineRename(old)
 }
 
 async function doNewFolder(): Promise<void> {
-  const name = await promptDialog(t("newFolder"), t("create"))
-  if (!name) return
+  // Explorer behavior: create immediately, then edit the name in place
+  const base = t("newFolderDefault")
+  let name = base
+  for (let n = 2; S.entries.some((x) => x.name === name); n++) name = `${base} (${n})`
   try {
     await api("api/mkdir", {
       method: "POST",
@@ -527,6 +505,12 @@ async function doNewFolder(): Promise<void> {
       body: JSON.stringify({ dir: S.cwd, name }),
     })
     await load()
+    S.sel.clear()
+    S.sel.add(name)
+    renderFiles()
+    renderStatus()
+    renderToolbar()
+    startInlineRename(name)
   } catch (e) {
     toast(trErr(String((e as Error).message || e)), "err")
   }
@@ -562,7 +546,7 @@ function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void
   const items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> = [{ l: t("open"), ico: "grid", fn: () => openEntry(e) }]
   if (!e.dir) items.push({ l: t("download"), ico: "down", fn: () => downloadRel(relPath(e.name), e.name) })
   items.push("sep", { l: t("cut"), ico: "cut", fn: () => cutCopy("cut") }, { l: t("copy"), ico: "copy", fn: () => cutCopy("copy") })
-  if (S.sel.size === 1) items.push({ l: t("rename"), ico: "pencil", fn: doRename })
+  if (S.sel.size === 1) items.push({ l: t("rename"), ico: "pencil", fn: () => startInlineRename([...S.sel][0]) })
   items.push("sep", { l: t("del"), ico: "trash", fn: doDelete, danger: true })
   return items
 }
@@ -572,6 +556,7 @@ function ctxForEmpty(): Array<{ l: string; ico?: string; fn?: () => void; danger
     { l: t("paste"), ico: "paste", fn: paste },
     "sep" as const,
     { l: t("newFolder"), ico: "plus", fn: doNewFolder },
+    { l: t("refresh"), ico: "refresh", fn: () => load() },
     { l: t("selectAll"), fn: () => selectAll() },
   ]
 }
@@ -583,11 +568,133 @@ function selectAll(): void {
   renderToolbar()
 }
 
+// ---------- inline rename (Explorer style) ----------
+function startInlineRename(name: string): void {
+  if (modalOpen()) return
+  const entry = S.entries.find((x) => x.name === name)
+  if (!entry) return
+  const node = [...el("files").querySelectorAll<HTMLElement>("[data-i]")].find(
+    (n) => S.filtered[Number(n.dataset.i)]?.name === name,
+  )
+  const label = node?.querySelector(".tile-name, .ln")
+  if (!label) return
+  const input = document.createElement("input")
+  input.className = "inline-rename"
+  input.value = name
+  input.spellcheck = false
+  label.replaceWith(input)
+  input.focus()
+  // select the base name, extension excluded (like Windows)
+  const dot = entry.dir ? -1 : name.lastIndexOf(".")
+  input.setSelectionRange(0, dot > 0 ? dot : name.length)
+  let done = false
+  const finish = (commit: boolean) => {
+    if (done) return
+    done = true
+    const newName = input.value.trim()
+    input.replaceWith(label)
+    if (!commit || !newName || newName === name) {
+      renderFiles()
+      return
+    }
+    api("api/rename", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: relPath(name), name: newName }),
+    })
+      .then(() => {
+        S.sel.clear()
+        S.sel.add(newName)
+        return load()
+      })
+      .catch((err) => {
+        toast(trErr(String((err as Error).message || err)), "err")
+        renderFiles()
+      })
+  }
+  input.addEventListener("keydown", (ev) => {
+    ev.stopPropagation()
+    if (ev.key === "Enter") finish(true)
+    else if (ev.key === "Escape") finish(false)
+  })
+  input.addEventListener("blur", () => finish(true))
+}
+
+// ---------- rubber-band selection (Explorer style) ----------
+function bindRubberBand(files: HTMLElement): void {
+  let band: HTMLDivElement | null = null
+  let start: { x: number; y: number } | null = null
+  let base: Set<string> | null = null
+  files.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || modalOpen()) return
+    suppressClick = false
+    if ((e.target as HTMLElement).closest("[data-i],[data-sort]")) return
+    start = { x: e.clientX, y: e.clientY }
+    base = e.ctrlKey || e.metaKey ? new Set(S.sel) : new Set()
+    band = document.createElement("div")
+    band.className = "rubber"
+    band.style.left = `${start.x}px`
+    band.style.top = `${start.y}px`
+    band.style.width = "0"
+    band.style.height = "0"
+    document.body.append(band)
+    e.preventDefault()
+  })
+  document.addEventListener("mousemove", (e) => {
+    if (!band || !start) return
+    const x1 = Math.min(start.x, e.clientX)
+    const y1 = Math.min(start.y, e.clientY)
+    const w = Math.abs(e.clientX - start.x)
+    const h = Math.abs(e.clientY - start.y)
+    band.style.left = `${x1}px`
+    band.style.top = `${y1}px`
+    band.style.width = `${w}px`
+    band.style.height = `${h}px`
+    const rect = { l: x1, t: y1, r: x1 + w, b: y1 + h }
+    const next = new Set(base ?? [])
+    for (const node of files.querySelectorAll<HTMLElement>("[data-i]")) {
+      const en = S.filtered[Number(node.dataset.i)]
+      if (!en) continue
+      const r = node.getBoundingClientRect()
+      if (r.left < rect.r && r.right > rect.l && r.top < rect.b && r.bottom > rect.t) next.add(en.name)
+    }
+    S.sel = next
+    renderFiles()
+    renderStatus()
+    renderToolbar()
+  })
+  document.addEventListener("mouseup", () => {
+    if (!band) return
+    suppressClick = true
+    band.remove()
+    band = null
+    start = null
+  })
+}
+
 // ---------- events ----------
 function bind(): void {
   const files = el("files")
+  bindRubberBand(files)
 
   files.addEventListener("click", (e) => {
+    // sortable details header
+    const hs = (e.target as HTMLElement).closest<HTMLElement>("[data-sort]")
+    if (hs) {
+      const k = hs.dataset.sort as "name" | "mtime" | "size"
+      if (S.sortKey === k) S.sortDir = S.sortDir === 1 ? -1 : 1
+      else {
+        S.sortKey = k
+        S.sortDir = 1
+      }
+      renderFiles()
+      return
+    }
+    // a rubber-band drag just ended: don't treat the trailing click as "clear"
+    if (suppressClick) {
+      suppressClick = false
+      return
+    }
     const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
     if (!tgt) {
       S.sel.clear()
@@ -599,6 +706,17 @@ function bind(): void {
     const i = Number(tgt.dataset.i)
     const entry = S.filtered[i]
     if (!entry) return
+    // Explorer behavior: a second, slow click on the selected item renames it
+    const now = Date.now()
+    if (!e.shiftKey && !e.ctrlKey && !e.metaKey && S.sel.size === 1 && S.sel.has(entry.name) &&
+        lastSelClick.name === entry.name && now - lastSelClick.t > 600) {
+      lastSelClick = { name: entry.name, t: now }
+      clearTimeout(pendingRename)
+      pendingRename = setTimeout(() => startInlineRename(entry.name), 500)
+      return
+    }
+    clearTimeout(pendingRename)
+    lastSelClick = { name: entry.name, t: now }
     if (e.shiftKey && S.sel.size) {
       const last = [...S.sel][S.sel.size - 1]
       const a = S.filtered.findIndex((x) => x.name === last)
@@ -619,6 +737,7 @@ function bind(): void {
   })
 
   files.addEventListener("dblclick", (e) => {
+    clearTimeout(pendingRename)
     const tgt = (e.target as HTMLElement).closest<HTMLElement>("[data-i]")
     if (!tgt) return
     const entry = S.filtered[Number(tgt.dataset.i)]
@@ -818,7 +937,10 @@ function bind(): void {
       doDelete()
     } else if (e.key === "F2") {
       e.preventDefault()
-      doRename()
+      if (S.sel.size === 1) startInlineRename([...S.sel][0])
+    } else if (e.key === "F5") {
+      e.preventDefault()
+      load()
     } else if (e.key === "Enter" && S.sel.size) {
       const entry = S.entries.find((x) => x.name === [...S.sel][0])
       if (entry) openEntry(entry)

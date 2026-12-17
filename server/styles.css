@@ -424,6 +424,48 @@ input {
   background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
 }
 
+/* inline rename (Explorer behavior) */
+.inline-rename {
+  font: inherit;
+  font-size: 12px;
+  width: 96%;
+  max-width: 180px;
+  height: 22px;
+  padding: 0 4px;
+  text-align: center;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+.lrow .inline-rename {
+  text-align: left;
+  height: 24px;
+}
+
+/* rubber-band selection */
+.rubber {
+  position: fixed;
+  z-index: 80;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* sortable details header */
+.hsort {
+  cursor: pointer;
+  user-select: none;
+}
+.hsort:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.hsort.sorted {
+  color: var(--accent);
+}
+
 /* status bar */
 .statusbar {
   height: 26px;
