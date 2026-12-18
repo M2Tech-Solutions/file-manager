@@ -87,6 +87,32 @@ describe("plugin smoke", () => {
     }
     expect(dash.resources).toEqual(["share"])
   })
+
+  test("open-with defaults: synced database schema and client surface", () => {
+    const dash = manifest.dashboard as {
+      database?: {
+        tables?: { name?: unknown; columns?: { name?: unknown; type?: unknown; primaryKey?: unknown; notNull?: unknown }[] }[]
+      }
+    }
+    const tables = dash.database?.tables ?? []
+    expect(tables.length).toBe(1)
+    const t0 = tables[0] ?? {}
+    expect(t0.name).toBe("file_defaults")
+    const cols = t0.columns ?? []
+    const col = (n: string) => cols.find((c) => c.name === n)
+    expect(col("ext")?.type).toBe("text")
+    expect(col("ext")?.primaryKey).toBe(true)
+    expect(col("target")?.type).toBe("text")
+    expect(col("target")?.notNull).toBe(true)
+    expect(col("updated_at")?.type).toBe("integer")
+    const appTs = readFileSync(new URL("./server/app.ts", import.meta.url), "utf8")
+    expect(appTs).toContain("INSERT OR REPLACE INTO file_defaults")
+    expect(appTs).toContain("DELETE FROM file_defaults WHERE ext = ?")
+    expect(appTs).toContain("openbot?.db?.onChange")
+    expect(appTs).toContain("chooseAnotherApp")
+    expect(appTs).toContain('data-a="once"')
+    expect(appTs).toContain("defaultsFor")
+  })
 })
 
 describe("framework contract", () => {

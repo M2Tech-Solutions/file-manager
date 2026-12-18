@@ -1,205 +1,201 @@
-# DIRECTIVE.md — file-manager v0.4.0
+# DIRECTIVE.md — file-manager v0.5.0
 
 ## 1. Goal & User Story
 
 The `file-manager` plugin gives the dashboard a Windows-11-style file explorer
 over this desktop's filesystem: the user opens the **Fichiers** tab and can
-browse, organize (cut/copy/paste/rename/delete/drag-and-drop), import files
-from their computer, download files, and preview common types (images, video,
-audio, PDF, text/code) by extension.
+browse, organize, import, download, and preview files by extension. v0.4.0
+adopted the file-extension API (open handlers + share a copy).
 
-**This revision (v0.4.0)** adopts the new file-extension API so files flow
-between apps by extension:
+**This revision (v0.5.0)** completes the Windows 11 opening experience:
 
-- **Receive for visualization (`dashboard.fileHandlers`, mode `open`)** — the
-  plugin registers its viewer for every extension it can preview. When a file
-  with a declared extension is opened from another app (Media, chat, another
-  plugin), "Ouvrir dans Fichiers" hands a resource copy to this plugin and the
-  existing viewer window previews it. No workspace write is involved.
-- **Share a copy out (`dashboard.resources: ["share"]`)** — a new **Partager**
-  toolbar button and "Partager une copie" context-menu item send a copy of the
-  selected workspace file to the dashboard's share flow, so any app that
-  registered the same extension can visualize it.
+- An **"Ouvrir avec ›" context submenu** on files — like Windows 11: the app
+  list ("Visualisateur intégré", then compatible apps) plus **"Choisir une
+  autre application…"**, which opens the picker. Choosing an app opens the
+  file with it once.
+- A **Windows-11-style picker dialog** — "Comment voulez-vous ouvrir ce
+  fichier ?" — with a radio app list, **Toujours** and **Une seule fois**
+  buttons, and **"Ne plus utiliser par défaut"** when a default exists.
+- **Per-extension defaults stored in the plugin's synced database** — every
+  file with that extension then opens with the default app on every device
+  that uses open-bot (the dashboard mirrors this database on each of them).
+- Open routing: double-click / Enter / "Ouvrir" consults the default; the
+  built-in viewer is the implicit default for previewable extensions.
 
-The user request was "update the plugin for the new file extension API — other
-apps can visualize by extensions". Both directions (receive-to-preview,
-share-to-others) are that API; everything else stays at v0.3.0 parity.
+**Platform gap (verified, filed via ob-improve):** third-party apps cannot be
+enumerated or invoked from a plugin today — the host's handler registry
+(`/api/plugins/conflicts` / `overrides`) refuses page credentials (401
+verified on this desktop) and no documented client bridge lists handlers for
+an extension or delegates a resource to another app's declared handler
+(`openbot.apps` intents are undocumented; every intent answers "Unsupported in
+the local simulator"). The v0.5.0 app list therefore ships with the built-in
+viewer; the storage, dialog, submenu and routing are complete and targets are
+stored as `plugin:command` strings, so third-party apps appear in the list
+automatically once the platform exposes the registry. The improvement is filed
+upstream; no undocumented API is called.
 
 ## 2. Clarified Decisions & Scope
 
-Decisions taken (the request named the API; the product split below follows
-the docs' two halves and needs no new user-facing settings):
+Decisions taken (the request maps one-to-one onto existing surfaces; no user
+fork):
 
-- `mode: "open"` only — no `send` handlers. The ask is visualization;
-  importing from other apps already exists via OS drag-and-drop and the
-  Importer button. A later revision can add `send` if the user wants it.
-- One command, `open-file`, targeting the `files` app tab (thread-independent,
-  as file handlers require). All seven handler entries reference it.
-- Handlers mirror the viewer's extension lists exactly (see §4) — an extension
-  is registered if and only if the viewer can already preview it; nothing new
-  to preview, nothing declared that would render "no preview available".
-- Shared-out copies are read through the existing `api/download` route and
-  capped client-side at the dashboard's 25 MiB share limit with a localized
-  toast. Incoming resources larger than the server's upload cap are refused
-  with a toast, never rendered.
-- Zero server changes: open-mode resources arrive as in-memory bytes through
-  the client `openbot.onInput` bridge; share fetches an existing route. The
-  v0.3.0 route table, auth model and error strings are untouched.
-- Version bumped to `0.4.0`; `compatibility.minApiVersion` stays `"1.1.0"`;
-  config, tour, tourTargets and tab are unchanged.
+- Defaults live in **`dashboard.database`** — the plugin synced SQLite (a
+  write from any frame replicates to every copy; backups include it). This is
+  the platform's cross-device database, exactly as the user described. The
+  host-level override store was rejected because plugins cannot authenticate
+  to it (verified 401) and its semantics are agent-managed.
+- Windows 11 semantics, faithfully: double-click uses the default; the
+  built-in viewer is the implicit default for previewable extensions (no
+  dialog for those unless the user chooses "Choisir une autre application…");
+  "Ouvrir avec" submenu choice opens once; the picker's **Toujours** persists,
+  **Une seule fois** does not; a stored default survives until "Ne plus
+  utiliser par défaut".
+- Non-previewable (binary) files keep today's download-offer window —
+  Windows's "no app can open this" analog.
+- The synced database is read with `openbot.db` and feature-checked everywhere;
+  without the bridge (preview embed) the picker still works for the session
+  with in-memory defaults — clear degradation, never a silent no-op.
+- Zero server changes: defaults are read/written by the browser frame; the
+  v0.4.0 route table, auth model, handlers, share and resources are untouched.
+- Version `0.5.0`; `minApiVersion` stays `1.1.0`.
 
-**Out of Scope:** `send` mode handlers, `pickFile`/`pickFolder` resources,
-`openbot.resources.drag` drag-out support, editing inside the preview, new
-server routes, new tabs, database, cron, tools, personas, vault keys. No UI
-redesign beyond the one new toolbar button and one context-menu item.
+**Out of Scope:** invoking third-party apps (platform bridge — filed
+upstream), host-registry integration, per-file (vs per-extension) overrides,
+"Rechercher une application" store flow, editing the v0.4.0 share/hand-off
+behavior, new server routes, new tabs, cron, tools, personas, vault keys. No
+tour changes (no new `data-ob-tour` attributes; the six steps and
+tourTargets stay exactly as validated).
 
 ## 3. Chosen Shape & Surfaces
 
-Shape: unchanged — the existing app page (`kind: "app"` tab `files`) grows the
-new client-side capability. Surfaces touched:
+Shape: unchanged app page; the explorer UI grows the Windows 11 opening
+experience. Surfaces touched:
 
-- `dashboard.commands[]`: one entry `{ id: "open-file", title: "Ouvrir dans
-  Fichiers", tab: "files" }`.
-- `dashboard.fileHandlers[]` (7 entries, all `{ command: "open-file", mode:
-  "open" }`): images (9 ext), video (5), audio (8), pdf (1), text-docs (15),
-  code-web (16), code-sys (11) — 65 distinct lowercase extensions, each group
-  ≤16, matching the viewer's `kindOf` lists plus the bare-name text files are
-  not expressible as extensions and stay undeclared.
-- `dashboard.resources`: `["share"]`.
-- `configs[]`, `tabs[]`, `tours[]`, `tourTargets[]`, `pages`: unchanged.
+- `dashboard.database`: one table
+  `file_defaults { ext TEXT PRIMARY KEY, target TEXT NOT NULL, updated_at
+  INTEGER }` — `target` is `"builtin"` or a future `"plugin:command"`.
+  Adding a table to a plugin without one is the documented forward migration.
+- `server/index.html` + `server/app.ts` + `server/styles.css`: the submenu, the
+  picker dialog, and the open routing (client-only).
+- `configs[]`, `tabs[]`, `tours[]`, `tourTargets[]`, `commands`,
+  `fileHandlers`, `resources`, `pages`: unchanged.
 
 ## 4. Architecture, Navigation Map & File Plan
 
 Files (repo root): `open-bot.plugin.json` (updated), `DIRECTIVE.md` (this
-file, NOT in `files[]`), `server/server.ts` (UNCHANGED), `server/viewer.ts`
-(refactored), `server/app.ts` (extended), `server/index.html` (one button),
-`server/styles.css` + `tour.json` + `paths.test.ts` + `server.test.ts`
+file, NOT in `files[]`), `server/app.ts` (extended), `server/styles.css`
+(new styles), `server/index.html` (unchanged — the dialog and submenu are
+built in app.ts like the existing modals/context menu), `server/server.ts` +
+`server/viewer.ts` + `tour.json` + `paths.test.ts` + `server.test.ts`
 (unchanged), `smoke.test.ts` (extended), `README.md` (updated), `CONFIG.md`,
 `tsconfig.json` (kept out of `files[]`).
 
-`server/viewer.ts` refactor (no behavior change for workspace files):
-
-- New exported type `ViewerSpec = { rel: string; name: string } | { name:
-  string; bytes: ArrayBuffer | Uint8Array; mime?: string }`; `openViewer(spec,
-  lang, host)` replaces the positional `(rel, name, …)` signature.
-- Bytes sources render through `URL.createObjectURL(new Blob([bytes], {type:
-  mime}))` for image/video/audio/pdf; the blob mime is always derived from the
-  file's extension via a small map — never from the mime a sharing app reports
-  (defense in depth: a `*.pdf` claiming `text/html` cannot become an
-  origin-inheriting HTML document). The preview iframe carries a `sandbox`
-  attribute (no scripts, no same-origin) for byte and workspace sources alike.
-  Object URLs are revoked when the modal closes (wired via
-  `showModal(win, onClose)` — fires on every close path, Esc included).
-- Bytes text previews decode client-side (`TextDecoder`, non-fatal) up to a
-  2,000,000-byte cap mirroring the server's `MAX_TEXT`, with the existing
-  truncated note beyond it.
-- Bytes download button builds a transient blob URL with `download=<name>`,
-  revoked on a 30 s timer, independent of the modal close revokes.
-- `kindOf`, `fmtSize`, all class names, all fr/en strings: unchanged.
-
 `server/app.ts` additions:
 
-- `Window.openbot` typing grows `onInput?` and `resources?: { share? }`
-  (feature-checked everywhere; the preview embed has no bridge).
-- At the very start of `boot()`, register `openbot.onInput`: validate each
-  input (`kind === "resource"`, non-empty string `name`, bytes is
-  `ArrayBuffer`/`Uint8Array`), queue valid ones, drain only once the app is
-  ready (info loaded, first listing rendered). Drain refuses any resource
-  larger than the server-reported `maxUpload` with a localized toast, strips
-  path segments from the display name, and opens the viewer with the bytes
-  spec. One input at a time; no retry, no polling.
-- `shareSel()` (toolbar button `btn-share` + context-menu item, files only,
-  exactly one file selected — the context menu hides the item for
-  multi-selections and the toolbar follows the same enablement rule as
-  Télécharger): feature-check `openbot.resources.share`; fetch `api/download`
-  for the selected file; cap at 25 MiB with a toast; call
-  `share({ name, mime, bytes })`; success toast, calm failure toast (covers
-  cancellation, review expiry, missing bridge, unavailable targets). Never
-  throws into an unhandled rejection. The viewer's download callback is wired
-  as `(rel, name) => downloadRel(rel, name)` so it always downloads the file
-  being viewed, independent of the current selection.
-- Localization: new fr/en strings (`share`, `shareCopy`, `shared`,
-  `shareFailed`, `shareTooBig`, `sharedTooBig`) and one new stroke icon
-  `share`. Navigation map unchanged: all fetches stay relative `api/…`.
+- **Defaults store** — `defaultsFor(ext)`: `SELECT target FROM file_defaults
+  WHERE ext = ?` via `openbot.db.get` (feature-checked), cached in
+  `S.defaults`; cache invalidated in `openbot.db.onChange` (invalidation only —
+  no writes or navigation in the listener). Writes via `INSERT OR REPLACE INTO
+  file_defaults (ext, target, updated_at) VALUES (?,?,?)` and cleared with
+  `DELETE FROM file_defaults WHERE ext = ?`; without `openbot.db` a session
+  `Map` backs the same functions. All SQL is on the one declared table.
+- **Open routing** — `openEntry(file)`: default target = stored default, else
+  implicit `"builtin"` for previewable kinds. `"builtin"` → the existing
+  viewer; a stored `"plugin:command"` target that the platform cannot resolve
+  yet → the picker opens with a calm "application indisponible" note (Windows
+  "app missing" analog) — never a dead click.
+- **Picker dialog** (in-page modal, existing `showModal`) — title = file name,
+  heading "Comment voulez-vous ouvrir ce fichier ?" / "How do you want to open
+  this file?", radio list of apps ("Visualisateur intégré" first, labelled
+  "Par défaut" when it is the stored default; one row per registered app),
+  buttons **Toujours** (upsert default + localized confirmation toast) /
+  **Une seule fois** (open without storing) / **Annuler**; when a stored
+  default exists for the extension, a **"Ne plus utiliser par défaut"** text
+  button deletes it (and re-renders the list). Esc and overlay click cancel.
+- **Context submenu** — `ctxForEntry` gains `"Ouvrir avec ›"` for files,
+  rendered as a Windows-style flyout anchored to the item row (flips side near
+  screen edges like the existing menu): "Visualisateur intégré", one row per
+  app, separator, "Choisir une autre application…". Submenu choice = open
+  once. Outer click / Esc / navigation closes it; only one flyout at a time.
+- **Localization** — new fr/en strings only (`openWith`, `openWithPicker`,
+  `always`, `justOnce`, `chooseAnotherApp`, `builtinViewer`, `defaultBadge`,
+  `clearDefault`, `defaultSetToast`, `appUnavailable`); all other strings,
+  icons and classes unchanged.
 
-`server/index.html`: one new toolbar button after Télécharger —
-`<button class="cmdbtn" id="btn-share" data-t="share">` with icon + label. It
-intentionally carries **no** `data-ob-tour` attribute, so the tour, the
-`tourTargets[]` list and their smoke consistency checks are untouched.
-
-`smoke.test.ts` additions: the manifest declares the command (title non-empty,
-target `files`), every handler references the declared command, `mode:
-"open"`, ≤16 extensions per group, `^\.[a-z0-9]{1,16}$`-valid, unique across
-all groups, and every declared extension maps to a non-binary `kindOf` (the
-viewer really previews what the manifest promises); `dashboard.resources` is
-exactly `["share"]`.
+`server/styles.css`: `.ctx-row.has-sub` arrow state, `.ctx-sub` flyout
+(same surface/border/radius tokens), and `.picker` dialog styles (radio rows,
+default badge, muted footer button) — CSS variables only, dark-mode via the
+existing tokens.
 
 Navigation Map (in-dashboard): unchanged — single tab `app:files`, client-state
-navigation only, relative fetches everywhere.
+navigation only, relative fetches everywhere; the picker and flyout are
+overlays, no routes.
 
 ## 5. User Experience, Responsiveness & States
 
-Everything from v0.3.0 is preserved: Windows-11 look (CSS variables, dark-mode
-override, system-ui), loading/empty/error states, localized toasts, upload
-progress, in-page dialogs, guarded `localStorage`, drag-and-drop overlay,
-keyboard support. New states:
+Everything from v0.4.0 is preserved. New states:
 
-- **Incoming file (open with Fichiers):** the viewer window opens with the
-  file's name; oversized hand-offs show one localized toast and no modal;
-  malformed or invalid payloads are dropped silently — no modal, no error
-  noise. If the tab was already open, the viewer opens on top; if not, the
-  queued resource is consumed right after first render.
-- **Share:** while reading the file nothing changes (local fetch, fast);
-  success shows "Copie partagée"; a refused/oversized/cancelled share shows
-  one calm toast. The Partager button is disabled unless exactly one file is
-  selected; folders never share.
-- Anti-loop: `onInput` is registered once, resources are drained once; the
-  share path performs a single fetch per click; no polling, no reloads.
-- Responsiveness: at ≤640px the command bar wraps to a second row (`height:
-  auto`, `flex-wrap: wrap`, the search field flexes to the remaining width)
-  instead of overflowing — desktop, split-pane (~400px) and mobile (390×844)
-  stay overflow-free — verified in the live gates.
+- **Double-click a file** — opens with its default (built-in viewer unless a
+  synced default says otherwise). No dialog for the common path.
+- **Ouvrir avec › (context submenu)** — flyout next to the pointer row;
+  "Visualisateur intégré" opens once in the viewer; "Choisir une autre
+  application…" opens the picker. Works with keyboard Escape closing and does
+  not trigger the document-level click-away of the parent menu while inside.
+- **Picker** — Windows 11 look (same variables), radio rows, "Par défaut"
+  badge, Toujours / Une seule fois / Annuler, "Ne plus utiliser par défaut"
+  only when a default exists. Persisting shows one localized toast.
+- **Bridge missing** (preview embed): defaults live in memory; picker and
+  submenu still function for the session; one-time behaviors identical.
+- **Anti-loop**: one `db.get` per open action with a cache; `onChange` only
+  invalidates the cache; no polling, no reloads, no writes without an explicit
+  Toujours / clear click.
+- Responsiveness: the flyout and dialog position within viewport bounds
+  (existing clamp math); desktop, split-pane (~400px) and mobile (390×844)
+  stay overflow-free — verified live.
 
 ## 6. Guided Tour Plan (kind: "app" tab — REQUIRED)
 
-Unchanged from v0.3.0 and still shipped: `tour.json` (`id: "fm-tour"`,
-`version: 1`, bilingual `{en, fr}`, `trigger: "first-open"`) with its six
-steps on the existing `data-ob-tour` controls, the `tourTargets[]` list, and
-the status-bar replay button. The new Partager control deliberately has no
-`data-ob-tour` attribute, so tour/tourTargets/HTML consistency stays exactly
-as validated; no opt-out is recorded.
+Unchanged from v0.4.0 and still shipped: `tour.json` (`id: "fm-tour"`,
+bilingual, `trigger: "first-open"`) with its six steps on the existing
+`data-ob-tour` controls, the `tourTargets[]` list, and the replay button. The
+new submenu and dialog intentionally carry no `data-ob-tour` attributes, so
+tour/tourTargets/HTML consistency stays exactly as validated; no opt-out is
+recorded.
 
 ## 7. Verification & Live Landing Plan
 
-1. `smoke.test.ts`: all v0.3.0 checks (manifest well-formed, files[] present,
-   framework contract via `verifyPluginServer`, owner-auth boundaries,
-   bilingual tour + tourTargets consistency, replay control) **plus** the new
-   file-extension API checks of §4.
-2. `server.test.ts` + `paths.test.ts`: unchanged and expected green (server
-   untouched).
-3. Ladder: sandboxed `tsc --noEmit -p tsconfig.json` + `bun test`;
-   `ob-plugin compat-test`; `ob-plugin test`; `ob-plugin validate`;
-   `ob-plugin doctor` (local gates must be clean; repo/tag checks resolve at
-   publish time).
+1. `smoke.test.ts`: all v0.4.0 checks **plus** — the manifest declares the
+   synced database with exactly the `file_defaults` table (text primary key
+   `ext`, `target` text not-null, `updated_at` integer); `app.ts` ships the
+   picker (`always`/`justOnce` buttons), the submenu (`chooseAnotherApp`),
+   upsert/clear SQL on the declared table only, `db` feature-checks with an
+   in-memory fallback, and the open routing consults the stored default.
+2. `server.test.ts` + `paths.test.ts`: unchanged and green (server untouched).
+3. Ladder: sandboxed `tsc --noEmit` + `bun test`; `ob-plugin compat-test`;
+   `ob-plugin test`; `ob-plugin validate`; `ob-plugin doctor` (local gates
+   clean; repo/tag resolve at publish).
 4. Live gates with `ob-plugin dev`: clean landing + settle (zero console
-   errors, zero unexpected 4xx/5xx, zero request/loop warnings); full
-   navigation clicks; desktop + mobile + split-pane zero-overflow with
-   light/dark captures; every `data-ob-tour` target still matches exactly one
-   visible element; the new button renders, enables with a single selected
-   file and stays disabled otherwise.
-5. Install locally (`ob-plugin install --path`), then installed-server checks
-   (`/healthz`, `compat-test` on the installed payload) and a stress pass
-   covering: share of a small image and a large-than-25 MiB file, an incoming
-   open hand-off (preview renders, no workspace write), invalid resource
-   payloads ignored, and repeat operations without state corruption.
-6. Publish `0.4.0` after the council and stress test pass.
+   errors, zero unexpected 4xx/5xx, zero loops); navigation clicks; desktop +
+   mobile + split-pane zero-overflow with light/dark captures; tour targets
+   still exactly one visible element each; **new-feature clicks**: open the
+   submenu from a file's context menu, open the picker, pick "Toujours" on a
+   test extension and confirm the toast + the row in the synced database
+   (read back via the frame's `openbot.db`), reload the frame and confirm the
+   default survives (synced copy), "Ne plus utiliser par défaut" clears it,
+   and double-click still opens the viewer; negative auth (`public`,
+   `expired`) stays calm.
+5. Install locally, installed-server checks (`/healthz`, tab HTML, auth
+   boundaries, `compat-test`), then a stress pass: repeated picker runs on the
+   same extension (upsert, no duplicate rows), clear-then-set cycles, hostile
+   extension strings via the dialog path, bridge-absent degradation, and the
+   v0.4.0 share/hand-off regression spot-checks.
+6. Publish `0.5.0` after council and stress pass.
 
 ## 8. Privacy & Safety Constraints
 
-Zero secrets, zero API keys, zero personal information in any file (source,
-tour, tests, docs, this directive). Incoming resources stay in memory —
-open-mode hand-offs never touch the filesystem; the only write paths remain
-the v0.3.0 owner-only routes. Share-out reads a workspace file the owner
-already sees and hands it to the dashboard's own share flow (the person picks
-the destination app); no new endpoint, no public surface, everything stays on
-this desktop. Placeholders only in examples.
+Zero secrets, zero API keys, zero personal information in any file. The synced
+table stores extension strings and app target slugs only — never file names,
+paths or content; write paths remain the v0.4.0 owner-only routes; the
+database is the user's own plugin database on their account. Everything stays
+on this desktop (plus the user's own open-bot sync). Placeholders only in
+examples.

@@ -2,8 +2,8 @@
   "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
   "id": "file-manager",
   "name": "File Manager",
-  "version": "0.4.0",
-  "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension. Ouvre aussi les fichiers d'autres apps selon leur extension et partage des copies vers les apps qui visualisent le même type.",
+  "version": "0.5.0",
+  "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension. Ouvre aussi les fichiers d'autres apps selon leur extension, partage des copies vers les apps compatibles, et « Ouvrir avec » avec application par défaut par extension, synchronisée sur tous vos appareils.",
   "author": "open-bot agent",
   "repo": "M2Tech-Solutions/file-manager",
   "compatibility": { "minApiVersion": "1.1.0" },
@@ -83,6 +83,18 @@
       }
     ],
     "resources": ["share"],
+    "database": {
+      "tables": [
+        {
+          "name": "file_defaults",
+          "columns": [
+            { "name": "ext", "type": "text", "primaryKey": true },
+            { "name": "target", "type": "text", "notNull": true },
+            { "name": "updated_at", "type": "integer" }
+          ]
+        }
+      ]
+    },
     "tours": [
       {
         "id": "fm-tour",

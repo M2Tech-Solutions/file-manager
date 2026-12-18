@@ -16,6 +16,11 @@ declare global {
       resources?: {
         share?: (file: { name: string; mime: string; bytes: ArrayBuffer | Uint8Array }) => Promise<unknown>
       }
+      db?: {
+        get(sql: string, params?: unknown[]): Promise<unknown>
+        run(sql: string, params?: unknown[]): Promise<unknown>
+        onChange(listener: () => void): (() => void) | void
+      }
     }
   }
 }
@@ -45,6 +50,7 @@ const S = {
   sortKey: "name" as "name" | "mtime" | "size",
   sortDir: 1 as 1 | -1,
   maxUpload: 100 * 1024 * 1024,
+  defaults: new Map<string, string>(),
 }
 
 const store = {
@@ -120,6 +126,17 @@ const L: Record<string, { fr: string; en: string }> = {
   shareFailed: { fr: "Partage annulé ou impossible.", en: "Sharing cancelled or unavailable." },
   shareTooBig: { fr: "Trop volumineux pour le partage (max 25 Mo).", en: "Too large to share (25 MB max)." },
   sharedTooBig: { fr: "Fichier trop volumineux pour l'aperçu.", en: "File too large to preview." },
+  openWith: { fr: "Ouvrir avec", en: "Open with" },
+  chooseAnotherApp: { fr: "Choisir une autre application…", en: "Choose another app…" },
+  builtinViewer: { fr: "Visualisateur intégré", en: "Built-in viewer" },
+  pickerHeading: { fr: "Comment voulez-vous ouvrir ce fichier ?", en: "How do you want to open this file?" },
+  always: { fr: "Toujours", en: "Always" },
+  justOnce: { fr: "Une seule fois", en: "Just once" },
+  defaultBadge: { fr: "Par défaut", en: "Default" },
+  clearDefault: { fr: "Ne plus utiliser par défaut", en: "Stop using as default" },
+  defaultSetToast: { fr: "Les fichiers {ext} s'ouvriront avec {app}", en: "{ext} files will open with {app}" },
+  appUnavailable: { fr: "Cette application n'est pas disponible ici pour l'instant.", en: "That app is not available here yet." },
+  pickerNote: { fr: "L'application par défaut enregistrée n'est pas disponible ici.", en: "The saved default app is not available here." },
 }
 const t = (k: string) => L[k]?.[S.lang] ?? k
 
@@ -146,6 +163,7 @@ const ICONS: Record<string, string> = {
   refresh: svg('<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6M20.5 3.5v5h-5"/>'),
   tour: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.2 1-1.2 1.8v.3"/><path d="M12 16.4v.1"/>'),
   share: svg('<circle cx="18" cy="5.5" r="2.3"/><circle cx="6" cy="12" r="2.3"/><circle cx="18" cy="18.5" r="2.3"/><path d="M8.1 10.9l7.8-4.4M8.1 13.1l7.8 4.4"/>'),
+  openwith: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M14.5 10l3.5 2-3.5 2"/>'),
 }
 const folderSvg =
   '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 9h13.5l4 5H43a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z" fill="#f7c74f"/><path d="M3 16h42v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V16z" fill="#ffd977"/></svg>'
@@ -413,15 +431,26 @@ function navigate(rel: string, push = true): void {
 }
 
 // ---------- actions ----------
-function openEntry(e: Entry): void {
-  if (e.dir) navigate(relPath(e.name))
-  else
-    openViewer({ rel: relPath(e.name), name: e.name }, S.lang, {
-      showModal,
-      // the viewer's download button names its file explicitly — never the
-      // current selection, which can change while the window is open
-      download: (rel, name) => downloadRel(rel, name),
-    })
+/** Windows 11 opening flow: the stored default first, built-in viewer otherwise. */
+async function openEntry(e: Entry): Promise<void> {
+  if (e.dir) {
+    navigate(relPath(e.name))
+    return
+  }
+  const ext = extOfName(e.name)
+  const stored = ext ? await defaultsFor(ext) : null
+  if (stored && stored !== BUILTIN) {
+    // a synced default names another app — invoking it needs the platform
+    // bridge, so show the picker with a calm note (the Windows "app missing" analog)
+    openWithPicker(e.name, ext, true)
+    return
+  }
+  openViewer({ rel: relPath(e.name), name: e.name }, S.lang, {
+    showModal,
+    // the viewer's download button names its file explicitly — never the
+    // current selection, which can change while the window is open
+    download: (rel, name) => downloadRel(rel, name),
+  })
 }
 
 async function downloadRel(rel: string, name: string): Promise<void> {
@@ -505,6 +534,171 @@ async function shareSel(): Promise<void> {
   } catch {
     toast(t("shareFailed"), "err")
   }
+}
+
+// ---------- default apps per extension (synced database) ----------
+
+const BUILTIN = "builtin"
+const memoryDefaults = new Map<string, string>()
+
+function dbApi(): NonNullable<Window["openbot"]>["db"] | null {
+  const db = window.openbot?.db
+  return db && typeof db.get === "function" && typeof db.run === "function" ? db : null
+}
+
+const extOfName = (name: string): string => {
+  const dot = name.toLowerCase().lastIndexOf(".")
+  return dot > 0 ? name.toLowerCase().slice(dot) : ""
+}
+
+/** The synced default target for an extension, or null (cache-backed). */
+async function defaultsFor(ext: string): Promise<string | null> {
+  if (!ext.startsWith(".")) return null
+  const cached = S.defaults.get(ext)
+  if (cached !== undefined) return cached === "" ? null : cached
+  const db = dbApi()
+  let target: string | null = null
+  if (db) {
+    try {
+      const row = (await db.get("SELECT target FROM file_defaults WHERE ext = ?", [ext])) as { target?: unknown } | undefined
+      if (typeof row?.target === "string" && row.target) target = row.target
+    } catch {
+      /* synced copy out of reach — fall back to the session */
+    }
+  }
+  if (!target) target = memoryDefaults.get(ext) ?? null
+  S.defaults.set(ext, target ?? "")
+  return target
+}
+
+async function setDefault(ext: string, target: string): Promise<void> {
+  S.defaults.set(ext, target)
+  memoryDefaults.set(ext, target)
+  const db = dbApi()
+  if (!db) return
+  try {
+    await db.run("INSERT OR REPLACE INTO file_defaults (ext, target, updated_at) VALUES (?, ?, ?)", [ext, target, Date.now()])
+  } catch {
+    toast(t("shareFailed"), "err")
+  }
+}
+
+async function clearDefault(ext: string): Promise<void> {
+  S.defaults.set(ext, "")
+  memoryDefaults.delete(ext)
+  const db = dbApi()
+  if (!db) return
+  try {
+    await db.run("DELETE FROM file_defaults WHERE ext = ?", [ext])
+  } catch {
+    /* keep the session value; the synced copy is authoritative later */
+  }
+}
+
+/**
+ * Apps that can open this extension. The platform does not expose other
+ * plugins' handler claims to a plugin yet (filed upstream), so the invocable
+ * list ships with the built-in viewer; a stored "plugin:command" target still
+ * shows up so the choice survives until the bridge lands.
+ */
+function appsFor(ext: string): Array<{ id: string; label: string; available: boolean }> {
+  const apps = [{ id: BUILTIN, label: t("builtinViewer"), available: true }]
+  const stored = S.defaults.get(ext)
+  if (stored && stored !== BUILTIN && !apps.some((a) => a.id === stored)) {
+    apps.push({ id: stored, label: stored, available: false })
+  }
+  return apps
+}
+
+// ---------- open-with picker (Windows 11 "How do you want to open this?") ----------
+
+function openWithPicker(name: string, ext: string, unavailable = false): void {
+  const apps = appsFor(ext)
+  const current = S.defaults.get(ext) ?? ""
+  let selected = apps[0]?.id ?? BUILTIN
+  const win = document.createElement("div")
+  win.className = "dialog picker"
+  win.innerHTML = `<div class="dialog-title"></div>
+    <div class="dialog-body">
+      <p class="dtext"></p>
+      <div class="picker-note" hidden></div>
+      <div class="picker-list"></div>
+      <button class="picker-clear" hidden></button>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn" data-a="cancel"></button>
+      <button class="btn" data-a="once"></button>
+      <button class="btn primary" data-a="always"></button>
+    </div>`
+  ;(win.querySelector(".dialog-title") as HTMLElement).textContent = name
+  ;(win.querySelector(".dtext") as HTMLElement).textContent = t("pickerHeading")
+  ;(win.querySelector('[data-a="cancel"]') as HTMLElement).textContent = t("cancel")
+  ;(win.querySelector('[data-a="once"]') as HTMLElement).textContent = t("justOnce")
+  ;(win.querySelector('[data-a="always"]') as HTMLElement).textContent = t("always")
+
+  const list = win.querySelector(".picker-list") as HTMLElement
+  const note = win.querySelector(".picker-note") as HTMLElement
+  const clearBtn = win.querySelector(".picker-clear") as HTMLButtonElement
+  const close = showModal(win)
+
+  const render = () => {
+    const storedNow = S.defaults.get(ext) ?? ""
+    list.textContent = ""
+    for (const app of appsFor(ext)) {
+      const row = document.createElement("label")
+      row.className = "picker-row"
+      const radio = document.createElement("input")
+      radio.type = "radio"
+      radio.name = "fm-openwith"
+      radio.checked = app.id === selected
+      radio.addEventListener("change", () => {
+        selected = app.id
+      })
+      const label = document.createElement("span")
+      label.textContent = app.label
+      row.append(radio, label)
+      if (app.id === storedNow && storedNow) {
+        const badge = document.createElement("span")
+        badge.className = "picker-badge"
+        badge.textContent = t("defaultBadge")
+        row.append(badge)
+      }
+      list.append(row)
+    }
+    clearBtn.hidden = !storedNow
+    if (unavailable) {
+      note.hidden = false
+      note.textContent = t("pickerNote")
+    }
+  }
+  render()
+
+  const openOnce = () => {
+    const app = appsFor(ext).find((a) => a.id === selected)
+    if (!app) return
+    if (!app.available) {
+      toast(t("appUnavailable"), "err")
+      return
+    }
+    close()
+    if (app.id === BUILTIN) {
+      openViewer({ rel: relPath(name), name }, S.lang, { showModal, download: (rel, n) => downloadRel(rel, n) })
+    }
+  }
+  win.querySelector('[data-a="once"]')?.addEventListener("click", () => openOnce())
+  win.querySelector('[data-a="always"]')?.addEventListener("click", () => {
+    const app = appsFor(ext).find((a) => a.id === selected)
+    if (!app) return
+    void setDefault(ext, selected)
+    toast(t("defaultSetToast").replace("{ext}", ext).replace("{app}", app.label))
+    render()
+  })
+  clearBtn.textContent = t("clearDefault")
+  clearBtn.addEventListener("click", () => {
+    void clearDefault(ext)
+    render()
+  })
+  win.querySelector('[data-a="cancel"]')?.addEventListener("click", close)
 }
 
 async function uploadFiles(files: File[], dir: string): Promise<void> {
@@ -614,10 +808,51 @@ async function doNewFolder(): Promise<void> {
 }
 
 // ---------- context menu ----------
-function showCtx(x: number, y: number, items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep">): void {
+type CtxItem =
+  | { l: string; ico?: string; fn?: () => void; danger?: boolean; sub?: Array<{ l: string; fn?: () => void }> }
+  | "sep"
+let subEl: HTMLElement | null = null
+const closeSub = (): void => {
+  subEl?.remove()
+  subEl = null
+}
+
+function openSub(row: HTMLElement, sub: Array<{ l: string; fn?: () => void }>): void {
+  closeSub()
+  subEl = document.createElement("div")
+  subEl.className = "ctxmenu ctx-sub"
+  subEl.innerHTML = sub
+    .map(() => '<div class="ctx-i"><span class="ic ic-16"></span><span class="ctx-l"></span></div>')
+    .join("")
+  const rows = subEl.querySelectorAll<HTMLElement>(".ctx-i")
+  sub.forEach((s, i) => {
+    const r = rows[i]
+    if (!r) return
+    ;(r.querySelector(".ctx-l") as HTMLElement).textContent = s.l
+    r.addEventListener("click", () => {
+      hideCtx()
+      s.fn?.()
+    })
+  })
+  el("ctx").append(subEl)
+  const rr = row.getBoundingClientRect()
+  const sr = subEl.getBoundingClientRect()
+  const left = rr.right + 4 + sr.width > window.innerWidth - 8 ? rr.left - sr.width - 4 : rr.right + 4
+  subEl.style.left = `${Math.max(8, left)}px`
+  subEl.style.top = `${Math.max(8, Math.min(rr.top - 4, window.innerHeight - sr.height - 8))}px`
+}
+
+function showCtx(x: number, y: number, items: CtxItem[]): void {
   const m = el("ctx")
+  closeSub()
   m.innerHTML = items
-    .map((it) => (it === "sep" ? '<div class="ctx-sep"></div>' : `<div class="ctx-i${it.danger ? " danger" : ""}"><span class="ic ic-16">${it.ico ? ICONS[it.ico] ?? "" : ""}</span><span></span></div>`))
+    .map((it) =>
+      it === "sep"
+        ? '<div class="ctx-sep"></div>'
+        : `<div class="ctx-i${it.danger ? " danger" : ""}${it.sub ? " has-sub" : ""}"><span class="ic ic-16">${it.ico ? ICONS[it.ico] ?? "" : ""}</span><span class="ctx-l"></span>${
+            it.sub ? '<span class="ctx-arrow">›</span>' : ""
+          }</div>`,
+    )
     .join("")
   const rows = m.querySelectorAll<HTMLElement>(".ctx-i")
   let k = 0
@@ -625,10 +860,19 @@ function showCtx(x: number, y: number, items: Array<{ l: string; ico?: string; f
     if (it === "sep") continue
     const row = rows[k++]
     if (!row) continue
-    ;(row.lastElementChild as HTMLElement).textContent = it.l
+    ;(row.querySelector(".ctx-l") as HTMLElement).textContent = it.l
     row.addEventListener("click", () => {
+      if (it.sub) {
+        if (subEl) closeSub()
+        else openSub(row, it.sub)
+        return
+      }
       hideCtx()
       it.fn?.()
+    })
+    row.addEventListener("mouseenter", () => {
+      if (it.sub) openSub(row, it.sub)
+      else closeSub()
     })
   }
   m.hidden = false
@@ -637,16 +881,31 @@ function showCtx(x: number, y: number, items: Array<{ l: string; ico?: string; f
   m.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`
 }
 const hideCtx = () => {
+  closeSub()
   el("ctx").hidden = true
 }
 
-function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> {
-  const items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> = [{ l: t("open"), ico: "grid", fn: () => openEntry(e) }]
+function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean; sub?: Array<{ l: string; fn?: () => void }> } | "sep"> {
+  const items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean; sub?: Array<{ l: string; fn?: () => void }> } | "sep"> = [
+    { l: t("open"), ico: "grid", fn: () => void openEntry(e) },
+  ]
   if (!e.dir) {
     items.push({ l: t("download"), ico: "down", fn: () => downloadRel(relPath(e.name), e.name) })
     // sharing hands exactly one copy to another app: offer it only when the
     // selection is that single file (multi-selections share nothing)
     if (S.sel.size === 1) items.push({ l: t("shareCopy"), ico: "share", fn: shareSel })
+    const ext = extOfName(e.name)
+    if (ext) {
+      const current = S.defaults.get(ext) ?? ""
+      const sub = appsFor(ext).map((a) => ({
+        l: a.id === current && current ? `${a.label} — ${t("defaultBadge")}` : a.label,
+        fn: a.available
+          ? () => openViewer({ rel: relPath(e.name), name: e.name }, S.lang, { showModal, download: (rel, n) => downloadRel(rel, n) })
+          : () => toast(t("appUnavailable"), "err"),
+      }))
+      sub.push({ l: t("chooseAnotherApp"), fn: () => openWithPicker(e.name, ext) })
+      items.push({ l: t("openWith"), ico: "openwith", sub })
+    }
   }
   items.push("sep", { l: t("cut"), ico: "cut", fn: () => cutCopy("cut") }, { l: t("copy"), ico: "copy", fn: () => cutCopy("copy") })
   if (S.sel.size === 1) {
@@ -881,7 +1140,10 @@ function bind(): void {
         renderStatus()
         renderToolbar()
       }
-      showCtx(e.clientX, e.clientY, ctxForEntry(entry))
+      // make sure the synced default is known before the menu renders
+      void Promise.resolve(defaultsFor(extOfName(entry.name))).then(() => {
+        showCtx(e.clientX, e.clientY, ctxForEntry(entry))
+      })
     } else {
       S.sel.clear()
       renderFiles()
@@ -1124,6 +1386,14 @@ async function boot(): Promise<void> {
     resQueue.push(res)
     if (appReady) drainShared()
   })
+  // synced database: invalidate the defaults cache when any copy writes
+  try {
+    window.openbot?.db?.onChange?.(() => {
+      S.defaults.clear()
+    })
+  } catch {
+    /* bridge absent */
+  }
   try {
     const info = await api<{ lang: "fr" | "en"; root: string; maxUpload?: number }>("api/info")
     S.lang = info.lang === "en" ? "en" : "fr"

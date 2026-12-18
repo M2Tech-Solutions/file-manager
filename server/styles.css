@@ -545,6 +545,70 @@ input {
 .ctx-i.danger:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
+/* "Open with" flyout (Windows 11 submenu) */
+.ctx-i.has-sub .ctx-arrow {
+  margin-left: auto;
+  padding-left: 18px;
+  color: var(--muted);
+}
+.ctx-sub {
+  z-index: 61;
+  min-width: 220px;
+}
+
+/* open-with picker ("How do you want to open this file?") */
+.picker .dtext {
+  margin: 2px 0 8px;
+}
+.picker-note {
+  color: var(--danger);
+  font-size: 12.5px;
+  margin: 0 0 8px;
+}
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--surface);
+}
+.picker-row:hover {
+  background: var(--hover);
+}
+.picker-row input {
+  accent-color: var(--accent);
+}
+.picker-badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.picker-clear {
+  background: none;
+  border: none;
+  padding: 4px 0;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.picker-clear:hover {
+  color: var(--text);
+}
 .ctx-sep {
   height: 1px;
   background: var(--border);

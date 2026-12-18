@@ -12,6 +12,7 @@ A Windows-11-style file manager for the open-bot dashboard, over this desktop's 
 - **Télécharger** — un fichier sélectionné s'enregistre sur l'ordinateur.
 - **Aperçu par extension** — double-clic ouvre une fenêtre d'aperçu selon le type : images, vidéos, audio, PDF et texte/code sont affichés ; les autres types proposent le téléchargement.
 - **Échanger avec les autres apps** — un fichier ouvert depuis une autre app (Médias, chat, plugins) s'ouvre dans cet aperçu selon son extension (« Ouvrir dans Fichiers »), et le bouton **Partager** envoie une copie du fichier sélectionné vers une app qui visualise le même type d'extension.
+- **Ouvrir avec, façon Windows 11** — clic droit → **Ouvrir avec ›** pour choisir l'application (« Visualisateur intégré », puis les apps compatibles) ou **Choisir une autre application…** ; la fenêtre de choix propose **Toujours** (application par défaut pour l'extension) ou **Une seule fois**. Les associations par extension sont enregistrées dans la base synchronisée du plugin : elles suivent sur chaque appareil où open-bot est utilisé, et le double-clic ouvre toujours avec l'application par défaut.
 
 ## Sécurité
 
