@@ -1,31 +1,18 @@
 // File Manager page server — a Windows-11-style explorer over this desktop's
-// filesystem. All paths the client sends are relative to the configured root
+// filesystem, built on @open-bot/plugin-server: auth (owner token required for
+// every route), opaque-frame CORS, /healthz, the frozen OPEN_BOT_PAGE_UI
+// branch vs the live index.html bundle, and shutdown are enforced by the host
+// runtime. All paths the client sends are relative to the configured root
 // (default /home/agent/workspace) and are re-validated on every request.
-// Env: OPEN_BOT_PAGE_PORT, OPEN_BOT_PAGE_TOKEN, OPEN_BOT_PAGE_UI (frozen
-// installs serve the bundled UI file), OPEN_BOT_PLUGIN_ID, FILE_MANAGER_ROOT
-// (test override for the root directory).
+// Plugin setting: settings.root (read fresh per request). Env:
+// FILE_MANAGER_ROOT is a test-only override for the root directory; the
+// framework consumes OPEN_BOT_PAGE_PORT, OPEN_BOT_PAGE_TOKEN,
+// OPEN_BOT_PAGE_OWNER_TOKEN, OPEN_BOT_PAGE_UI and OPEN_BOT_PLUGIN_ID itself.
 
-import { readdirSync, statSync, mkdirSync, renameSync, rmSync, cpSync, existsSync, realpathSync, readFileSync } from "node:fs"
+import { definePluginServer, HttpError, servePlugin } from "@open-bot/plugin-server"
+import type { PluginRequestContext } from "@open-bot/plugin-server"
+import { readdirSync, statSync, mkdirSync, renameSync, rmSync, cpSync, existsSync, realpathSync } from "node:fs"
 import { join, resolve, sep, basename, extname } from "node:path"
-
-const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 0) // port 0 when unset: never bind the reserved range by accident
-
-// API auth for anything beyond /healthz. The dashboard proxy and public
-// /hooks inject the page token. Plugin previews inject fresh local tokens.
-const expectedToken = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
-const authorized = (req: Request) =>
-  expectedToken !== "" && expectedToken !== "dev-preview" &&
-  req.headers.get("x-open-bot-page-token") === expectedToken
-
-// Owner-only routes: only the dashboard proxies inject x-open-bot-owner-token
-// (env OPEN_BOT_PAGE_OWNER_TOKEN); the public /hooks endpoint never carries
-// it and strips client copies, so an exact match proves the dashboard owner.
-// Every filesystem operation (listing, reading, and all mutations) is
-// owner-only: a page token alone never touches user files.
-const expectedOwner = process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? ""
-const ownerAuthorized = (req: Request) =>
-  expectedOwner !== "" && expectedOwner !== "dev-preview" &&
-  req.headers.get("x-open-bot-owner-token") === expectedOwner
 
 // ---------- pure helpers (exported for tests) ----------
 
@@ -77,18 +64,6 @@ export function uniqueName(dir: string, desired: string, style: "copie" | "num")
   return cand
 }
 
-// ---------- config ----------
-
-function jsonRoot(path: string): string | null {
-  try {
-    const j = JSON.parse(readFileSync(path, "utf8"))
-    const v = j?.root ?? j?.configs?.root
-    return typeof v === "string" && v.trim() !== "" ? v : null
-  } catch {
-    return null
-  }
-}
-
 function realpathSafe(p: string): string | null {
   try {
     return realpathSync(p)
@@ -118,34 +93,44 @@ export function pickRoot(explicit: string | null | undefined, cands: Array<strin
   return realpathSafe(ROOT_FALLBACK) ?? ROOT_FALLBACK
 }
 
-function readRoot(): string {
-  const cfgPath = join(process.env.HOME ?? "/home/agent", ".config/open-bot", `plugin-${process.env.OPEN_BOT_PLUGIN_ID ?? "file-manager"}.json`)
-  return pickRoot(process.env.FILE_MANAGER_ROOT, [jsonRoot(cfgPath), ROOT_FALLBACK])
+// ---------- config ----------
+
+type Settings = { root?: string }
+
+/** Fresh config read per request; null when unset or not a non-empty string. */
+function configuredRoot(ctx: PluginRequestContext): string | null {
+  const root = ctx.config.read<Settings>().settings?.root
+  return typeof root === "string" && root.trim() !== "" ? root : null
 }
 
-// ---------- API ----------
-
-const err = (status: number, message: string) => Response.json({ error: message }, { status })
-
-async function jsonBody(req: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const j = await req.json()
-    return j && typeof j === "object" ? (j as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
+function rootFor(ctx: PluginRequestContext): string {
+  return pickRoot(process.env.FILE_MANAGER_ROOT, [configuredRoot(ctx), ROOT_FALLBACK])
 }
+
+// ---------- shared request helpers ----------
 
 const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
 
-function listEntries(rootReal: string, rel: string): Response {
-  const dir = resolveUnder(rootReal, rel === "" ? "." : rel)
-  if (!dir) return err(403, "path refused")
+// searchParams already percent-decodes once; decoding again would throw on
+// literal % in file names.
+const relParam = (ctx: PluginRequestContext, k: string) => ctx.url.searchParams.get(k) ?? ""
+
+async function jsonBody(ctx: PluginRequestContext): Promise<Record<string, unknown>> {
+  const body = await ctx.json<unknown>()
+  return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
+}
+
+// ---------- API handlers ----------
+
+function listEntries(ctx: PluginRequestContext): Response {
+  const rootReal = rootFor(ctx)
+  const dir = resolveUnder(rootReal, relParam(ctx, "path") || ".")
+  if (!dir) throw new HttpError(403, "path refused")
   let names: string[]
   try {
     names = readdirSync(dir)
   } catch {
-    return err(404, "not found")
+    throw new HttpError(404, "not found")
   }
   names.sort((a, b) => a.localeCompare(b, "fr"))
   const entries: Array<{ name: string; dir: boolean; size: number; mtime: number }> = []
@@ -162,19 +147,20 @@ function listEntries(rootReal: string, rel: string): Response {
       // broken symlink or unreadable entry: skip it
     }
   }
-  return Response.json({ ok: true, path: rel, entries, truncated })
+  return Response.json({ ok: true, path: relParam(ctx, "path"), entries, truncated })
 }
 
-function fileResponse(rootReal: string, rel: string, attachment: boolean): Response {
+function fileResponse(ctx: PluginRequestContext, rel: string, attachment: boolean): Response {
+  const rootReal = rootFor(ctx)
   const p = resolveUnder(rootReal, rel)
-  if (!p) return err(403, "path refused")
+  if (!p) throw new HttpError(403, "path refused")
   let st
   try {
     st = statSync(p)
   } catch {
-    return err(404, "not found")
+    throw new HttpError(404, "not found")
   }
-  if (!st.isFile()) return err(400, "not a file")
+  if (!st.isFile()) throw new HttpError(400, "not a file")
   const name = basename(p)
   const type = Bun.file(p).type || "application/octet-stream"
   const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_")
@@ -190,48 +176,50 @@ function fileResponse(rootReal: string, rel: string, attachment: boolean): Respo
   return new Response(Bun.file(p), { headers })
 }
 
-async function mkdir(rootReal: string, body: Record<string, unknown> | null): Promise<Response> {
+async function mkdirEntry(ctx: PluginRequestContext): Promise<Response> {
+  const rootReal = rootFor(ctx)
+  const body = await jsonBody(ctx)
   const dir = resolveUnder(rootReal, String(body?.dir ?? ""))
   const name = sanitizeName(body?.name)
-  if (!dir || !name) return err(400, "invalid path or name")
+  if (!dir || !name) throw new HttpError(400, "invalid path or name")
   const target = join(dir, name)
-  if (existsSync(target)) return err(409, "exists")
+  if (existsSync(target)) throw new HttpError(409, "exists")
   try {
     mkdirSync(target)
     return Response.json({ ok: true, name })
   } catch {
-    return err(500, "mkdir failed")
+    throw new HttpError(500, "mkdir failed")
   }
 }
 
-async function rename(rootReal: string, body: Record<string, unknown> | null): Promise<Response> {
+async function renameEntry(ctx: PluginRequestContext): Promise<Response> {
+  const rootReal = rootFor(ctx)
+  const body = await jsonBody(ctx)
   const p = resolveUnder(rootReal, String(body?.path ?? ""))
   const name = sanitizeName(body?.name)
-  if (!p || !name) return err(400, "invalid path or name")
-  if (p === rootReal) return err(400, "cannot rename the root")
+  if (!p || !name) throw new HttpError(400, "invalid path or name")
+  if (p === rootReal) throw new HttpError(400, "cannot rename the root")
   const target = join(p, "..", name)
-  if (safeJoin(rootReal, target) === null) return err(400, "invalid name")
-  if (existsSync(target)) return err(409, "exists")
+  if (safeJoin(rootReal, target) === null) throw new HttpError(400, "invalid name")
+  if (existsSync(target)) throw new HttpError(409, "exists")
   try {
     renameSync(p, target)
     return Response.json({ ok: true })
   } catch {
-    return err(500, "rename failed")
+    throw new HttpError(500, "rename failed")
   }
 }
 
-async function del(rootReal: string, body: Record<string, unknown> | null): Promise<Response> {
+async function deleteEntries(ctx: PluginRequestContext): Promise<Response> {
+  const rootReal = rootFor(ctx)
+  const body = await jsonBody(ctx)
   const paths = strArr(body?.paths)
-  if (paths.length === 0) return err(400, "no paths")
+  if (paths.length === 0) throw new HttpError(400, "no paths")
   let deleted = 0
   const errors: string[] = []
   for (const rel of paths) {
     const p = resolveUnder(rootReal, rel)
-    if (!p) {
-      errors.push(rel)
-      continue
-    }
-    if (p === rootReal) {
+    if (!p || p === rootReal) {
       errors.push(rel)
       continue
     }
@@ -245,11 +233,13 @@ async function del(rootReal: string, body: Record<string, unknown> | null): Prom
   return Response.json({ ok: errors.length === 0, deleted, errors })
 }
 
-async function transfer(rootReal: string, body: Record<string, unknown> | null): Promise<Response> {
+async function transferEntries(ctx: PluginRequestContext): Promise<Response> {
+  const rootReal = rootFor(ctx)
+  const body = await jsonBody(ctx)
   const op = body?.op
   const to = resolveUnder(rootReal, String(body?.to ?? ""))
   const paths = strArr(body?.paths)
-  if ((op !== "copy" && op !== "move") || !to || paths.length === 0) return err(400, "invalid transfer")
+  if ((op !== "copy" && op !== "move") || !to || paths.length === 0) throw new HttpError(400, "invalid transfer")
   let done = 0
   const errors: string[] = []
   for (const rel of paths) {
@@ -270,17 +260,18 @@ async function transfer(rootReal: string, body: Record<string, unknown> | null):
   return Response.json({ ok: errors.length === 0, done, errors })
 }
 
-async function upload(rootReal: string, req: Request): Promise<Response> {
+async function uploadFiles(ctx: PluginRequestContext): Promise<Response> {
+  const rootReal = rootFor(ctx)
   let form: FormData
   try {
-    form = await req.formData()
+    form = await ctx.req.formData()
   } catch {
-    return err(400, "invalid form")
+    throw new HttpError(400, "invalid form")
   }
   const dir = resolveUnder(rootReal, String(form.get("dir") ?? ""))
-  if (!dir) return err(400, "invalid dir")
+  if (!dir) throw new HttpError(400, "invalid dir")
   const files = form.getAll("files").filter((f): f is File => f instanceof File)
-  if (files.length === 0) return err(400, "no files")
+  if (files.length === 0) throw new HttpError(400, "no files")
   const saved: string[] = []
   const errors: string[] = []
   for (const f of files) {
@@ -300,92 +291,84 @@ async function upload(rootReal: string, req: Request): Promise<Response> {
   return Response.json({ ok: errors.length === 0, saved, errors })
 }
 
-function readText(rootReal: string, rel: string): Response {
+function readText(ctx: PluginRequestContext, rel: string): Response | Promise<Response> {
+  const rootReal = rootFor(ctx)
   const p = resolveUnder(rootReal, rel)
-  if (!p) return err(403, "path refused")
+  if (!p) throw new HttpError(403, "path refused")
   let st
   try {
     st = statSync(p)
   } catch {
-    return err(404, "not found")
+    throw new HttpError(404, "not found")
   }
-  if (!st.isFile()) return err(400, "not a file")
+  if (!st.isFile()) throw new HttpError(400, "not a file")
   const f = Bun.file(p)
   const truncated = st.size > MAX_TEXT
   return f
     .slice(0, MAX_TEXT)
     .text()
     .then((text) => Response.json({ ok: true, size: st.size, truncated, text }))
-    .catch(() => err(500, "read failed"))
+    .catch(() => {
+      throw new HttpError(500, "read failed")
+    })
 }
 
-function api(req: Request, url: URL): Promise<Response> | Response {
-  const rootReal = readRoot()
-  // searchParams already percent-decodes once; decoding again would throw on
-  // literal % in file names.
-  const rel = (k: string) => url.searchParams.get(k) ?? ""
-  // Only ping/info are reachable with the page token alone; everything that
-  // touches the filesystem requires the dashboard owner token.
-  const open = url.pathname === "/api/ping" || url.pathname === "/api/info"
-  if (!open && !ownerAuthorized(req)) return err(403, "owner token required")
-  switch (`${req.method} ${url.pathname}`) {
-    case "GET /api/ping":
-      return Response.json({ pong: Date.now() })
-    case "GET /api/info": {
-      const l = (req.headers.get("x-open-bot-language") ?? "").toLowerCase()
-      return Response.json({
+// ---------- server ----------
+
+export const app = definePluginServer({
+  ui: {
+    routes: ["/"],
+    html: () => import("./index.html"),
+  },
+
+  // Every route is owner-only (the framework default): a page token alone
+  // never touches user files. No publicRoutes are declared.
+  routes: {
+    "GET /api/ping": () => Response.json({ pong: Date.now() }),
+    "GET /api/info": (ctx) =>
+      Response.json({
         ok: true,
-        lang: l.startsWith("en") ? "en" : "fr",
-        root: basename(rootReal),
+        lang: ctx.lang.toLowerCase().startsWith("en") ? "en" : "fr",
+        root: basename(rootFor(ctx)),
         maxUpload: MAX_UPLOAD,
         maxText: MAX_TEXT,
-      })
-    }
-    case "GET /api/list":
-      return listEntries(rootReal, rel("path"))
-    case "GET /api/read":
-      return readText(rootReal, rel("path"))
-    case "GET /api/raw":
-      return fileResponse(rootReal, rel("path"), false)
-    case "GET /api/download":
-      return fileResponse(rootReal, rel("path"), true)
-    case "POST /api/mkdir":
-      return jsonBody(req).then((b) => mkdir(rootReal, b))
-    case "POST /api/rename":
-      return jsonBody(req).then((b) => rename(rootReal, b))
-    case "POST /api/delete":
-      return jsonBody(req).then((b) => del(rootReal, b))
-    case "POST /api/transfer":
-      return jsonBody(req).then((b) => transfer(rootReal, b))
-    case "POST /api/upload":
-      return upload(rootReal, req)
-    default:
-      return err(404, "not found")
-  }
-}
+      }),
+    "GET /api/list": (ctx) => listEntries(ctx),
+    "GET /api/read": (ctx) => readText(ctx, relParam(ctx, "path")),
+    "GET /api/raw": (ctx) => fileResponse(ctx, relParam(ctx, "path"), false),
+    "GET /api/download": (ctx) => fileResponse(ctx, relParam(ctx, "path"), true),
+    "POST /api/mkdir": (ctx) => mkdirEntry(ctx),
+    "POST /api/rename": (ctx) => renameEntry(ctx),
+    "POST /api/delete": (ctx) => deleteEntries(ctx),
+    "POST /api/transfer": (ctx) => transferEntries(ctx),
+    "POST /api/upload": (ctx) => uploadFiles(ctx),
+  },
 
-// The "/" route branches on the mode: the HTML import is only valid as a
-// static routes value, so pick the table before the server starts.
-const uiRoutes = process.env.OPEN_BOT_PAGE_UI
-  ? {
-      "/": () =>
-        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
-    }
-  : { "/": await import("./index.html").then((m) => m.default) }
+  // Hermetic: zero filesystem reads, zero network, zero subprocesses.
+  async selfTest(t) {
+    await t.check("ping answers the owner", async () => {
+      const res = await t.fetch("/api/ping", { auth: "owner" })
+      t.assertEqual(res.status, 200)
+      const data = (await res.json()) as { pong?: unknown }
+      t.assert(typeof data.pong === "number")
+    })
+    await t.check("anonymous requests are rejected", async () => {
+      t.assertEqual((await t.fetch("/api/ping")).status, 401)
+    })
+    await t.check("page token alone never reaches owner routes", async () => {
+      t.assertEqual((await t.fetch("/api/ping", { auth: "page" })).status, 403)
+      t.assertEqual((await t.fetch("/api/list?path=", { auth: "page" })).status, 403)
+      t.assertEqual((await t.fetch("/api/delete", { auth: "page", method: "POST", body: { paths: ["x"] } })).status, 403)
+    })
+    await t.check("path helpers refuse traversal", () => {
+      t.assertEqual(sanitizeName("../evil"), null)
+      t.assertEqual(sanitizeName("rapport.pdf"), "rapport.pdf")
+      t.assertEqual(safeJoin("/tmp/fm-root", "../../etc"), null)
+      t.assertEqual(safeJoin("/tmp/fm-root", "a/b.txt"), "/tmp/fm-root/a/b.txt")
+    })
+  },
+})
 
 if (import.meta.main) {
-  Bun.serve({
-    port,
-    routes: uiRoutes,
-    maxRequestBodySize: 128 * 1024 * 1024,
-    fetch(req) {
-      const url = new URL(req.url)
-      // /healthz is the control plane's readiness probe.
-      if (url.pathname === "/healthz") return new Response("ok")
-      if (!authorized(req)) return new Response("unauthorized", { status: 401 })
-      return api(req, url)
-    },
-  })
+  await servePlugin(app)
 }

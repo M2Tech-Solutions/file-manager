@@ -4,6 +4,18 @@
 
 import { kindOf, openViewer, fmtSize } from "./viewer.ts"
 
+/** The dashboard injects window.openbot on app pages; always feature-check. */
+declare global {
+  interface Window {
+    openbot?: {
+      tours?: {
+        offer?: (id: string) => void
+        simulate?: (id: string, stepId?: string) => void
+      }
+    }
+  }
+}
+
 type Entry = { name: string; dir: boolean; size: number; mtime: number }
 type Clip = { op: "copy" | "cut"; paths: string[] } | null
 
@@ -96,6 +108,7 @@ const L: Record<string, { fr: string; en: string }> = {
   updir: { fr: "Dossier parent", en: "Parent folder" },
   refresh: { fr: "Actualiser", en: "Refresh" },
   newFolderDefault: { fr: "Nouveau dossier", en: "New folder" },
+  tour: { fr: "Revoir la visite", en: "Replay tour" },
 }
 const t = (k: string) => L[k]?.[S.lang] ?? k
 
@@ -120,6 +133,7 @@ const ICONS: Record<string, string> = {
   eye: svg('<path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'),
   home: svg('<path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1v-9z"/>'),
   refresh: svg('<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6M20.5 3.5v5h-5"/>'),
+  tour: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.2 1-1.2 1.8v.3"/><path d="M12 16.4v.1"/>'),
 }
 const folderSvg =
   '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 9h13.5l4 5H43a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z" fill="#f7c74f"/><path d="M3 16h42v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V16z" fill="#ffd977"/></svg>'
@@ -421,15 +435,17 @@ async function uploadFiles(files: File[], dir: string): Promise<void> {
   const saved: string[] = []
   const errors: string[] = []
   for (let i = 0; i < files.length; i++) {
+    const f = files[i]
+    if (!f) continue
     prog.textContent = `${t("uploading")} (${i + 1}/${files.length})`
     const fd = new FormData()
     fd.append("dir", dir)
-    fd.append("files", files[i])
+    fd.append("files", f)
     try {
       const r = await api<{ saved: string[] }>("api/upload", { method: "POST", body: fd })
       saved.push(...r.saved)
     } catch {
-      errors.push(files[i].name)
+      errors.push(f.name)
     }
   }
   prog.remove()
@@ -528,6 +544,7 @@ function showCtx(x: number, y: number, items: Array<{ l: string; ico?: string; f
   for (const it of items) {
     if (it === "sep") continue
     const row = rows[k++]
+    if (!row) continue
     ;(row.lastElementChild as HTMLElement).textContent = it.l
     row.addEventListener("click", () => {
       hideCtx()
@@ -547,7 +564,10 @@ function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void
   const items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> = [{ l: t("open"), ico: "grid", fn: () => openEntry(e) }]
   if (!e.dir) items.push({ l: t("download"), ico: "down", fn: () => downloadRel(relPath(e.name), e.name) })
   items.push("sep", { l: t("cut"), ico: "cut", fn: () => cutCopy("cut") }, { l: t("copy"), ico: "copy", fn: () => cutCopy("copy") })
-  if (S.sel.size === 1) items.push({ l: t("rename"), ico: "pencil", fn: () => startInlineRename([...S.sel][0]) })
+  if (S.sel.size === 1) {
+    const one = [...S.sel][0]
+    if (one) items.push({ l: t("rename"), ico: "pencil", fn: () => startInlineRename(one) })
+  }
   items.push("sep", { l: t("del"), ico: "trash", fn: doDelete, danger: true })
   return items
 }
@@ -737,7 +757,10 @@ function bind(): void {
       const lo = Math.min(a, i)
       const hi = Math.max(a, i)
       S.sel.clear()
-      for (let k = lo; k <= hi; k++) S.sel.add(S.filtered[k].name)
+      for (let k = lo; k <= hi; k++) {
+        const en = S.filtered[k]
+        if (en) S.sel.add(en.name)
+      }
     } else if (e.ctrlKey || e.metaKey) {
       if (S.sel.has(entry.name)) S.sel.delete(entry.name)
       else S.sel.add(entry.name)
@@ -901,13 +924,15 @@ function bind(): void {
   el("btn-back").addEventListener("click", () => {
     if (S.hi > 0) {
       S.hi--
-      navigate(S.hist[S.hi], false)
+      const dst = S.hist[S.hi]
+      if (dst !== undefined) navigate(dst, false)
     }
   })
   el("btn-fwd").addEventListener("click", () => {
     if (S.hi < S.hist.length - 1) {
       S.hi++
-      navigate(S.hist[S.hi], false)
+      const dst = S.hist[S.hi]
+      if (dst !== undefined) navigate(dst, false)
     }
   })
   el("btn-up").addEventListener("click", () => {
@@ -918,6 +943,11 @@ function bind(): void {
     S.filter = (e.target as HTMLInputElement).value
     renderFiles()
     renderStatus()
+  })
+
+  // guided tour replay (the dashboard injects openbot.tours on app pages)
+  el("btn-tour").addEventListener("click", () => {
+    window.openbot?.tours?.offer?.("fm-tour")
   })
 
   // close context menu on any click / escape
@@ -953,7 +983,8 @@ function bind(): void {
       doDelete()
     } else if (e.key === "F2") {
       e.preventDefault()
-      if (S.sel.size === 1) startInlineRename([...S.sel][0])
+      const one = [...S.sel][0]
+      if (S.sel.size === 1 && one) startInlineRename(one)
     } else if (e.key === "F5") {
       e.preventDefault()
       load()
@@ -979,14 +1010,17 @@ function moveSel(key: string): void {
   if (S.view === "list" || tiles.length === 1) {
     step = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1
   } else {
-    const firstTop = tiles[0].offsetTop
-    const cols = Math.max(1, tiles.filter((x) => x.offsetTop === firstTop).length)
+    const first = tiles[0]
+    if (!first) return
+    const cols = Math.max(1, tiles.filter((x) => x.offsetTop === first.offsetTop).length)
     step = key === "ArrowDown" ? cols : key === "ArrowUp" ? -cols : key === "ArrowRight" ? 1 : -1
   }
   idx = idx < 0 ? (step > 0 ? 0 : tiles.length - 1) : idx + step
   idx = Math.max(0, Math.min(tiles.length - 1, idx))
+  const next = S.filtered[idx]
+  if (!next) return
   S.sel.clear()
-  S.sel.add(S.filtered[idx].name)
+  S.sel.add(next.name)
   renderFiles()
   renderStatus()
   renderToolbar()

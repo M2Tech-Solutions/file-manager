@@ -2,10 +2,11 @@
   "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
   "id": "file-manager",
   "name": "File Manager",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension.",
   "author": "open-bot agent",
-  "repo": "OWNER/file-manager",
+  "repo": "M2Tech-Solutions/file-manager",
+  "compatibility": { "minApiVersion": "1.1.0" },
   "category": "utilities",
   "tags": ["files", "explorer", "windows", "upload", "preview"],
   "files": [
@@ -58,6 +59,15 @@
       },
       {
         "page": "app:files",
+        "target": "toolbar.rename",
+        "purpose": "Renommer l'élément sélectionné directement dans la liste.",
+        "behavior": "Transforme le nom en champ modifiable ; Entrée valide, Échap annule.",
+        "action": "click",
+        "risk": "write",
+        "keywords": ["renommer", "F2", "nom"]
+      },
+      {
+        "page": "app:files",
         "target": "toolbar.upload",
         "purpose": "Importer des fichiers depuis cet ordinateur vers le dossier courant.",
         "behavior": "Ouvre le sélecteur de fichiers ; le drop depuis l'OS fait la même chose.",
@@ -86,12 +96,30 @@
       },
       {
         "page": "app:files",
+        "target": "address.crumbs",
+        "purpose": "Naviguer entre les dossiers via le fil d'Ariane.",
+        "behavior": "Un clic sur un segment du chemin ouvre ce dossier.",
+        "action": "click",
+        "risk": "none",
+        "keywords": ["chemin", "fil d'Ariane", "navigation"]
+      },
+      {
+        "page": "app:files",
         "target": "toolbar.view",
         "purpose": "Basculer entre icônes et affichage détaillé.",
         "behavior": "Change le mode d'affichage de la liste de fichiers.",
         "action": "click",
         "risk": "none",
         "keywords": ["affichage", "vue", "liste", "icônes"]
+      },
+      {
+        "page": "app:files",
+        "target": "pane.sidebar",
+        "purpose": "Accès rapide aux dossiers de premier niveau.",
+        "behavior": "Un clic sur un dossier du volet ouvre cet emplacement.",
+        "action": "observe",
+        "risk": "none",
+        "keywords": ["accès rapide", "volet", "favoris"]
       },
       {
         "page": "app:files",
