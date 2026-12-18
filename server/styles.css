@@ -794,8 +794,17 @@ input {
   .sidebar {
     display: none;
   }
+  /* the command bar wraps to a second row instead of overflowing */
+  .cmdbar {
+    height: auto;
+    min-height: 46px;
+    flex-wrap: wrap;
+    padding: 4px 8px;
+  }
   #search {
+    flex: 1 1 90px;
     width: 110px;
+    min-width: 0;
   }
   .lrow {
     grid-template-columns: minmax(0, 1fr) 120px 80px;

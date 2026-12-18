@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test"
 import { createPluginTestHarness, verifyPluginServer } from "@open-bot/plugin-server"
 import { readFileSync } from "node:fs"
 import { app } from "./server/server.ts"
+import { kindOf } from "./server/viewer.ts"
 
 type Manifest = {
   id?: unknown
@@ -18,6 +19,9 @@ type Manifest = {
     tabs?: { id?: string; kind?: string }[]
     tours?: { id?: string; source?: string; trigger?: string }[]
     tourTargets?: { target?: string }[]
+    commands?: { id?: unknown; title?: unknown; tab?: unknown }[]
+    fileHandlers?: { command?: unknown; mode?: unknown; extensions?: unknown }[]
+    resources?: unknown
   }
 }
 
@@ -47,6 +51,41 @@ describe("plugin smoke", () => {
     expect(
       (manifest.files ?? []).some((file) => file.name === entry),
     ).toBe(true)
+  })
+
+  test("file extension API: command, open handlers and share capability", () => {
+    const dash = manifest.dashboard as {
+      commands?: { id?: unknown; title?: unknown; tab?: unknown }[]
+      fileHandlers?: { command?: unknown; mode?: unknown; extensions?: unknown }[]
+      resources?: unknown
+    }
+    const commands = dash.commands ?? []
+    const ids = new Set(commands.map((c) => String(c.id)))
+    expect(ids.has("open-file")).toBe(true)
+    for (const c of commands) {
+      expect(typeof c.title).toBe("string")
+      expect((c.title as string).length).toBeGreaterThan(0)
+      expect(c.tab).toBe("files") // thread-independent target, as handlers require
+    }
+    const handlers = dash.fileHandlers ?? []
+    expect(handlers.length).toBeGreaterThan(0)
+    expect(handlers.length).toBeLessThanOrEqual(16)
+    const seen = new Set<string>()
+    const extRe = /^\.[a-z0-9]{1,16}$/
+    for (const h of handlers) {
+      expect(ids.has(String(h.command)), `handler references undeclared command ${String(h.command)}`).toBe(true)
+      expect(h.mode).toBe("open")
+      const exts = (h.extensions as string[]) ?? []
+      expect(exts.length).toBeGreaterThan(0)
+      expect(exts.length).toBeLessThanOrEqual(16)
+      for (const e of exts) {
+        expect(extRe.test(e), `invalid extension ${e}`).toBe(true)
+        expect(seen.has(e), `duplicate extension ${e}`).toBe(false)
+        seen.add(e)
+        expect(kindOf(`fichier${e}`), `declared extension ${e} has no viewer preview`).not.toBe("binary")
+      }
+    }
+    expect(dash.resources).toEqual(["share"])
   })
 })
 

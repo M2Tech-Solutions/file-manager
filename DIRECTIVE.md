@@ -1,4 +1,4 @@
-# DIRECTIVE.md — file-manager v0.3.0
+# DIRECTIVE.md — file-manager v0.4.0
 
 ## 1. Goal & User Story
 
@@ -8,177 +8,198 @@ browse, organize (cut/copy/paste/rename/delete/drag-and-drop), import files
 from their computer, download files, and preview common types (images, video,
 audio, PDF, text/code) by extension.
 
-**This revision (v0.3.0)** migrates the page server from raw `Bun.serve` to the
-host-provided `@open-bot/plugin-server` framework (the user's explicit request:
-"update the plugin to use the open-bot framework") and prepares the plugin for
-marketplace publication. **No user-facing behavior changes** — feature parity
-with v0.2.1 is the acceptance bar.
+**This revision (v0.4.0)** adopts the new file-extension API so files flow
+between apps by extension:
+
+- **Receive for visualization (`dashboard.fileHandlers`, mode `open`)** — the
+  plugin registers its viewer for every extension it can preview. When a file
+  with a declared extension is opened from another app (Media, chat, another
+  plugin), "Ouvrir dans Fichiers" hands a resource copy to this plugin and the
+  existing viewer window previews it. No workspace write is involved.
+- **Share a copy out (`dashboard.resources: ["share"]`)** — a new **Partager**
+  toolbar button and "Partager une copie" context-menu item send a copy of the
+  selected workspace file to the dashboard's share flow, so any app that
+  registered the same extension can visualize it.
+
+The user request was "update the plugin for the new file extension API — other
+apps can visualize by extensions". Both directions (receive-to-preview,
+share-to-others) are that API; everything else stays at v0.3.0 parity.
 
 ## 2. Clarified Decisions & Scope
 
-Decisions taken (request was unambiguous; no product forks):
+Decisions taken (the request named the API; the product split below follows
+the docs' two halves and needs no new user-facing settings):
 
-- Migrate to `@open-bot/plugin-server` (`definePluginServer` + `servePlugin` +
-  hermetic `selfTest`), declare `compatibility.minApiVersion: "1.1.0"`.
-- Keep every v0.2.1 feature, route, response shape and error string identical —
-  the browser app (`app.ts`, `viewer.ts`, `styles.css`, `index.html`) and the
-  guided tour are unchanged except where the framework requires it.
-- All routes are owner-only (framework default `"owner"`). The old
-  page-token-reachable `/api/ping` + `/api/info` convenience is dropped: a page
-  token alone never touches the server (least privilege; the dashboard proxy
-  always injects the owner token for the user).
-- Root resolution unchanged: explicit `FILE_MANAGER_ROOT` env override (tests)
-  wins, then `settings.root` from the plugin config (read fresh per request via
-  `ctx.config.read()`), then `/home/agent/workspace`. Candidates may not be the
-  filesystem root or the home directory.
-- `repo` manifest field set to the real GitHub repository
-  (`M2Tech-Solutions/file-manager`); version bumped to `0.3.0`.
+- `mode: "open"` only — no `send` handlers. The ask is visualization;
+  importing from other apps already exists via OS drag-and-drop and the
+  Importer button. A later revision can add `send` if the user wants it.
+- One command, `open-file`, targeting the `files` app tab (thread-independent,
+  as file handlers require). All seven handler entries reference it.
+- Handlers mirror the viewer's extension lists exactly (see §4) — an extension
+  is registered if and only if the viewer can already preview it; nothing new
+  to preview, nothing declared that would render "no preview available".
+- Shared-out copies are read through the existing `api/download` route and
+  capped client-side at the dashboard's 25 MiB share limit with a localized
+  toast. Incoming resources larger than the server's upload cap are refused
+  with a toast, never rendered.
+- Zero server changes: open-mode resources arrive as in-memory bytes through
+  the client `openbot.onInput` bridge; share fetches an existing route. The
+  v0.3.0 route table, auth model and error strings are untouched.
+- Version bumped to `0.4.0`; `compatibility.minApiVersion` stays `"1.1.0"`;
+  config, tour, tourTargets and tab are unchanged.
 
-**Out of Scope:** multi-root workspaces, file editing inside the preview,
-search across subfolders, sharing/permissions, any new API route, any new
-manifest surface (no new tabs, tools, cron, personas, vault keys). No UI
-redesign. No database (`dashboard.database` stays out — the filesystem is the
-store).
+**Out of Scope:** `send` mode handlers, `pickFile`/`pickFolder` resources,
+`openbot.resources.drag` drag-out support, editing inside the preview, new
+server routes, new tabs, database, cron, tools, personas, vault keys. No UI
+redesign beyond the one new toolbar button and one context-menu item.
 
 ## 3. Chosen Shape & Surfaces
 
-Shape: **app page** (`kind: "app"` dashboard tab) with a page server — the
-explorer needs a real UI and filesystem APIs; a lighter shape cannot deliver it.
-Surfaces:
+Shape: unchanged — the existing app page (`kind: "app"` tab `files`) grows the
+new client-side capability. Surfaces touched:
 
-- `dashboard.pages` entry `server.ts` + UI `server/index.html`.
-- `dashboard.tabs`: one `kind: "app"` tab `files` titled "Fichiers".
-- `dashboard.tours`: bilingual guided tour `fm-tour` (`tour.json`,
-  `trigger: "first-open"`) + `dashboard.tourTargets[]` describing each control.
-- `configs[]`: single string setting `root` (default `/home/agent/workspace`).
-- No vault keys, no permissions beyond defaults, no setup commands, no cron,
-  no skills, no personas, no MCP.
+- `dashboard.commands[]`: one entry `{ id: "open-file", title: "Ouvrir dans
+  Fichiers", tab: "files" }`.
+- `dashboard.fileHandlers[]` (7 entries, all `{ command: "open-file", mode:
+  "open" }`): images (9 ext), video (5), audio (8), pdf (1), text-docs (15),
+  code-web (16), code-sys (11) — 65 distinct lowercase extensions, each group
+  ≤16, matching the viewer's `kindOf` lists plus the bare-name text files are
+  not expressible as extensions and stay undeclared.
+- `dashboard.resources`: `["share"]`.
+- `configs[]`, `tabs[]`, `tours[]`, `tourTargets[]`, `pages`: unchanged.
 
 ## 4. Architecture, Navigation Map & File Plan
 
 Files (repo root): `open-bot.plugin.json` (updated), `DIRECTIVE.md` (this
-file, NOT in `files[]`), `tsconfig.json` (NEW, repo-root, kept out of
-`files[]`, strict, paths → `/opt/open-bot/node_modules/@open-bot/plugin-server`),
-`server/server.ts` (migrated), `server/index.html` + `server/app.ts` +
-`server/viewer.ts` + `server/styles.css` (unchanged), `tour.json` (unchanged),
-`smoke.test.ts` (reworked), `server.test.ts` (reworked), `paths.test.ts`
-(unchanged), `README.md`, `CONFIG.md`.
+file, NOT in `files[]`), `server/server.ts` (UNCHANGED), `server/viewer.ts`
+(refactored), `server/app.ts` (extended), `server/index.html` (one button),
+`server/styles.css` + `tour.json` + `paths.test.ts` + `server.test.ts`
+(unchanged), `smoke.test.ts` (extended), `README.md` (updated), `CONFIG.md`,
+`tsconfig.json` (kept out of `files[]`).
 
-`server/server.ts` structure:
+`server/viewer.ts` refactor (no behavior change for workspace files):
 
-- Exact bare import: `import { definePluginServer, HttpError, servePlugin } from "@open-bot/plugin-server"`.
-- Exported pure helpers (unchanged, imported by `paths.test.ts`):
-  `ROOT_FALLBACK`, `MAX_LIST`, `MAX_TEXT`, `MAX_UPLOAD`, `sanitizeName`,
-  `safeJoin`, `resolveUnder`, `uniqueName`, `pickRoot`.
-- `export const app = definePluginServer({ ... })`; `if (import.meta.main) await servePlugin(app)`.
-  No secondary listener, no synthetic env in production code, no env mutation.
-- `ui: { routes: ["/"], html: () => import("./index.html") }` — the framework
-  handles the frozen `OPEN_BOT_PAGE_UI` branch, `development: false`, port from
-  `OPEN_BOT_PAGE_PORT`, all-interface binding, CORS, `/healthz`, auth
-  (constant-time token checks, `401` anonymous / `403` page-only on owner
-  routes), and secret scrubbing.
-- Routes (all default `"owner"` auth; every filesystem operation stays
-  owner-only):
+- New exported type `ViewerSpec = { rel: string; name: string } | { name:
+  string; bytes: ArrayBuffer | Uint8Array; mime?: string }`; `openViewer(spec,
+  lang, host)` replaces the positional `(rel, name, …)` signature.
+- Bytes sources render through `URL.createObjectURL(new Blob([bytes], {type:
+  mime}))` for image/video/audio/pdf; the blob mime is always derived from the
+  file's extension via a small map — never from the mime a sharing app reports
+  (defense in depth: a `*.pdf` claiming `text/html` cannot become an
+  origin-inheriting HTML document). The preview iframe carries a `sandbox`
+  attribute (no scripts, no same-origin) for byte and workspace sources alike.
+  Object URLs are revoked when the modal closes (wired via
+  `showModal(win, onClose)` — fires on every close path, Esc included).
+- Bytes text previews decode client-side (`TextDecoder`, non-fatal) up to a
+  2,000,000-byte cap mirroring the server's `MAX_TEXT`, with the existing
+  truncated note beyond it.
+- Bytes download button builds a transient blob URL with `download=<name>`,
+  revoked on a 30 s timer, independent of the modal close revokes.
+- `kindOf`, `fmtSize`, all class names, all fr/en strings: unchanged.
 
-| Route | Behavior |
-| --- | --- |
-| `GET /api/ping` | `{pong}` liveness |
-| `GET /api/info` | `{ok, lang, root, maxUpload, maxText}` — `lang` from `ctx.lang` (`en` prefix → en, else fr); `root` is the basename of the resolved root |
-| `GET /api/list` | sorted entries (`name, dir, size, mtime`), `MAX_LIST` cap + `truncated` flag |
-| `GET /api/read` | text file content, `MAX_TEXT` cap + `truncated` flag |
-| `GET /api/raw` | file bytes inline, `content-security-policy: sandbox`, nosniff |
-| `GET /api/download` | file bytes as attachment |
-| `POST /api/mkdir` | one sanitized name in one dir; `409` on collision |
-| `POST /api/rename` | rename in place; refuses renaming the root; `409` on collision |
-| `POST /api/delete` | recursive delete of a path list; refuses the root |
-| `POST /api/transfer` | copy/move into a target dir; Windows-style collision names (" - Copie", " (1)"); refuses moving a dir into itself |
-| `POST /api/upload` | multipart upload of a file list, `MAX_UPLOAD` per file, collision-safe names |
+`server/app.ts` additions:
 
-- Path safety: every client-supplied relative path goes through
-  `resolveUnder` (symlink-realpath checked under the real root); every created
-  name through `sanitizeName`. Errors keep the v0.2.1 strings the client
-  maps to localized toasts (`path refused`, `not found`, `exists`,
-  `invalid path or name`, …) via `HttpError`.
-- Config: `ctx.config.read().settings.root` read fresh per request — never
-  cached, no vault usage.
-- selfTest(t) — hermetic (no filesystem reads, no network, no subprocesses):
-  owner `200` on `/api/ping`, anonymous `401`, page-token `403` on owner
-  routes, plus pure-helper traversal assertions.
+- `Window.openbot` typing grows `onInput?` and `resources?: { share? }`
+  (feature-checked everywhere; the preview embed has no bridge).
+- At the very start of `boot()`, register `openbot.onInput`: validate each
+  input (`kind === "resource"`, non-empty string `name`, bytes is
+  `ArrayBuffer`/`Uint8Array`), queue valid ones, drain only once the app is
+  ready (info loaded, first listing rendered). Drain refuses any resource
+  larger than the server-reported `maxUpload` with a localized toast, strips
+  path segments from the display name, and opens the viewer with the bytes
+  spec. One input at a time; no retry, no polling.
+- `shareSel()` (toolbar button `btn-share` + context-menu item, files only,
+  exactly one file selected — the context menu hides the item for
+  multi-selections and the toolbar follows the same enablement rule as
+  Télécharger): feature-check `openbot.resources.share`; fetch `api/download`
+  for the selected file; cap at 25 MiB with a toast; call
+  `share({ name, mime, bytes })`; success toast, calm failure toast (covers
+  cancellation, review expiry, missing bridge, unavailable targets). Never
+  throws into an unhandled rejection. The viewer's download callback is wired
+  as `(rel, name) => downloadRel(rel, name)` so it always downloads the file
+  being viewed, independent of the current selection.
+- Localization: new fr/en strings (`share`, `shareCopy`, `shared`,
+  `shareFailed`, `shareTooBig`, `sharedTooBig`) and one new stroke icon
+  `share`. Navigation map unchanged: all fetches stay relative `api/…`.
 
-Navigation Map (in-dashboard): single tab `app:files`; internal navigation is
-client-state only — breadcrumbs, quick-access sidebar, back/forward/up
-history, inline rename, rubber-band selection, context menus, view toggle.
-No root-absolute navigation anywhere in `app.ts` (all fetches are relative
-`api/…`).
+`server/index.html`: one new toolbar button after Télécharger —
+`<button class="cmdbtn" id="btn-share" data-t="share">` with icon + label. It
+intentionally carries **no** `data-ob-tour` attribute, so the tour, the
+`tourTargets[]` list and their smoke consistency checks are untouched.
+
+`smoke.test.ts` additions: the manifest declares the command (title non-empty,
+target `files`), every handler references the declared command, `mode:
+"open"`, ≤16 extensions per group, `^\.[a-z0-9]{1,16}$`-valid, unique across
+all groups, and every declared extension maps to a non-binary `kindOf` (the
+viewer really previews what the manifest promises); `dashboard.resources` is
+exactly `["share"]`.
+
+Navigation Map (in-dashboard): unchanged — single tab `app:files`, client-state
+navigation only, relative fetches everywhere.
 
 ## 5. User Experience, Responsiveness & States
 
-Unchanged from v0.2.1: Windows-11 look (CSS variables with dark-mode override,
-system-ui), loading ("Chargement…"), empty ("Ce dossier vide" / no-results),
-error toasts (localized fr/en via the dashboard language header), upload
-progress toast, delete confirmation dialog (in-page, never `window.confirm`),
-guarded `localStorage`, drag-and-drop overlay, keyboard support
-(Ctrl+X/C/V/A, F2, F5, Delete, arrows, Backspace, Enter, Esc).
-Responsiveness: flexible grid/list layouts, toolbar wraps, sidebar collapses
-cleanly at mobile (`390x844`) and narrow split-pane (~400px) widths with zero
-horizontal overflow. Anti-loop safeguards: the client performs one `list`
-request per navigation/render cycle, no retry loops on errors (single toast),
-no polling, no `location.reload()`.
+Everything from v0.3.0 is preserved: Windows-11 look (CSS variables, dark-mode
+override, system-ui), loading/empty/error states, localized toasts, upload
+progress, in-page dialogs, guarded `localStorage`, drag-and-drop overlay,
+keyboard support. New states:
+
+- **Incoming file (open with Fichiers):** the viewer window opens with the
+  file's name; oversized hand-offs show one localized toast and no modal;
+  malformed or invalid payloads are dropped silently — no modal, no error
+  noise. If the tab was already open, the viewer opens on top; if not, the
+  queued resource is consumed right after first render.
+- **Share:** while reading the file nothing changes (local fetch, fast);
+  success shows "Copie partagée"; a refused/oversized/cancelled share shows
+  one calm toast. The Partager button is disabled unless exactly one file is
+  selected; folders never share.
+- Anti-loop: `onInput` is registered once, resources are drained once; the
+  share path performs a single fetch per click; no polling, no reloads.
+- Responsiveness: at ≤640px the command bar wraps to a second row (`height:
+  auto`, `flex-wrap: wrap`, the search field flexes to the remaining width)
+  instead of overflowing — desktop, split-pane (~400px) and mobile (390×844)
+  stay overflow-free — verified in the live gates.
 
 ## 6. Guided Tour Plan (kind: "app" tab — REQUIRED)
 
-`tour.json` (`id: "fm-tour"`, `version: 1`, shipped in `files[]` with
-`exec: false`, referenced by `dashboard.tours[]` with `trigger: "first-open"`):
-bilingual `{en, fr}` main title and per-step `title`/`description`; steps on
-`page: "app:files"` targeting stable `data-ob-tour` controls — `pane.files`,
-`pane.sidebar`, `toolbar.new-folder`, `toolbar.upload`, `toolbar.download`,
-`address.search` — all observe-only or with a registered safe action; unique
-step slugs. The manifest's `dashboard.tourTargets[]` documents **every**
-`data-ob-tour` control the UI ships — the six tour steps plus `toolbar.rename`,
-`address.crumbs` and `toolbar.view` — each with purpose/behavior/risk. An
-in-app replay control (statusbar button `#btn-tour`, localized
-"Revoir la visite / Replay tour", feature-checked
-`window.openbot?.tours?.offer?.("fm-tour")`) lets the user relaunch the tour
-after dismissal. No opt-out: the tour ships (no `DIRECTIVE.md` opt-out
-recorded).
+Unchanged from v0.3.0 and still shipped: `tour.json` (`id: "fm-tour"`,
+`version: 1`, bilingual `{en, fr}`, `trigger: "first-open"`) with its six
+steps on the existing `data-ob-tour` controls, the `tourTargets[]` list, and
+the status-bar replay button. The new Partager control deliberately has no
+`data-ob-tour` attribute, so tour/tourTargets/HTML consistency stays exactly
+as validated; no opt-out is recorded.
 
 ## 7. Verification & Live Landing Plan
 
-1. `smoke.test.ts`: manifest well-formed; every `files[]` source exists; entry
-   declared in `files[]`; `verifyPluginServer(app)` passes (framework contract
-   + `selfTest`); harness auth boundaries (`401` anonymous, `403` page-only,
-   `200` owner); bilingual tour assertions (id, `version >= 1`, `{en, fr}`
-   title/descriptions, `page: "app:files"`, unique slugs, manifest refs);
-   tour-step/tourTargets ↔ `data-ob-tour` consistency against `index.html`;
-   the feature-checked replay control present in the shipped UI.
-2. `server.test.ts` (zero-port harness, temp `FILE_MANAGER_ROOT`, env restored,
-   temp dir asserted under `tmpdir()` before cleanup): listing, traversal
-   refusal (`../..`, absolute, symlink escape via `paths.test.ts`), mkdir
-   collision + pathy name, multipart upload + collision-safe names + traversal
-   dir refusal, copy/move collision naming + move-into-itself refusal, read/
-   raw/download headers, delete + root-delete refusal, language mapping.
-3. `paths.test.ts` (unchanged): pure path-safety helpers.
-4. Ladder: sandboxed `tsc --noEmit -p tsconfig.json` + `bun test`;
+1. `smoke.test.ts`: all v0.3.0 checks (manifest well-formed, files[] present,
+   framework contract via `verifyPluginServer`, owner-auth boundaries,
+   bilingual tour + tourTargets consistency, replay control) **plus** the new
+   file-extension API checks of §4.
+2. `server.test.ts` + `paths.test.ts`: unchanged and expected green (server
+   untouched).
+3. Ladder: sandboxed `tsc --noEmit -p tsconfig.json` + `bun test`;
    `ob-plugin compat-test`; `ob-plugin test`; `ob-plugin validate`;
-   `ob-plugin doctor` (repo/tag checks may fail until the GitHub push, all
-   local gates must be clean).
-5. Live gates with `ob-plugin dev`: clean landing + 3–5 s settle (zero console
-   errors, zero unexpected 4xx/5xx, zero escaped requests/loop warnings);
-   every navigation control clicked with real view transitions; negative auth
-   (`public`, `expired`) shows calm errors without retry loops; desktop +
-   mobile + split-pane zero-overflow with inspected light/dark captures; every
-   `data-ob-tour` target matches exactly one visible element.
-6. Install locally (`ob-plugin install --path`), then installed-server checks
-   (`/healthz` 200, tab HTML without dev markers, `compat-test` on the
-   installed payload) and a 3–5 case stress test (happy path, default config,
-   hostile names, oversized/failed upload, repeat operations without state
-   corruption).
+   `ob-plugin doctor` (local gates must be clean; repo/tag checks resolve at
+   publish time).
+4. Live gates with `ob-plugin dev`: clean landing + settle (zero console
+   errors, zero unexpected 4xx/5xx, zero request/loop warnings); full
+   navigation clicks; desktop + mobile + split-pane zero-overflow with
+   light/dark captures; every `data-ob-tour` target still matches exactly one
+   visible element; the new button renders, enables with a single selected
+   file and stays disabled otherwise.
+5. Install locally (`ob-plugin install --path`), then installed-server checks
+   (`/healthz`, `compat-test` on the installed payload) and a stress pass
+   covering: share of a small image and a large-than-25 MiB file, an incoming
+   open hand-off (preview renders, no workspace write), invalid resource
+   payloads ignored, and repeat operations without state corruption.
+6. Publish `0.4.0` after the council and stress test pass.
 
 ## 8. Privacy & Safety Constraints
 
 Zero secrets, zero API keys, zero personal information in any file (source,
-tour, tests, docs, this directive). Everything stays on this desktop: the
-server only touches paths inside the configured root (symlink-escape proof),
-requires the owner token for every operation, and serves no public endpoint.
-Tests run against throwaway temp directories outside 4740–4759 and restore the
-environment. Placeholders only in examples.
+tour, tests, docs, this directive). Incoming resources stay in memory —
+open-mode hand-offs never touch the filesystem; the only write paths remain
+the v0.3.0 owner-only routes. Share-out reads a workspace file the owner
+already sees and hands it to the dashboard's own share flow (the person picks
+the destination app); no new endpoint, no public surface, everything stays on
+this desktop. Placeholders only in examples.

@@ -2,8 +2,8 @@
   "$schema": "/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json",
   "id": "file-manager",
   "name": "File Manager",
-  "version": "0.3.0",
-  "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension.",
+  "version": "0.4.0",
+  "description": "Gestionnaire de fichiers façon Windows 11 sur ce bureau : navigation par dossiers, couper/copier/coller, glisser-déposer, import par drop, téléchargement et aperçu des fichiers selon leur extension. Ouvre aussi les fichiers d'autres apps selon leur extension et partage des copies vers les apps qui visualisent le même type.",
   "author": "open-bot agent",
   "repo": "M2Tech-Solutions/file-manager",
   "compatibility": { "minApiVersion": "1.1.0" },
@@ -38,6 +38,51 @@
         "kind": "app"
       }
     ],
+    "commands": [
+      {
+        "id": "open-file",
+        "title": "Ouvrir dans Fichiers",
+        "tab": "files"
+      }
+    ],
+    "fileHandlers": [
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif"]
+      },
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".mp4", ".webm", ".mov", ".m4v", ".ogv"]
+      },
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".mp3", ".wav", ".ogg", ".oga", ".m4a", ".flac", ".aac", ".opus"]
+      },
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".pdf"]
+      },
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".txt", ".md", ".markdown", ".json", ".csv", ".tsv", ".log", ".xml", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env"]
+      },
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".html", ".htm", ".sh", ".bash", ".zsh", ".py", ".rb", ".php"]
+      },
+      {
+        "command": "open-file",
+        "mode": "open",
+        "extensions": [".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs", ".rs", ".go", ".sql", ".gitignore"]
+      }
+    ],
+    "resources": ["share"],
     "tours": [
       {
         "id": "fm-tour",

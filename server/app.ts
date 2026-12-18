@@ -12,6 +12,10 @@ declare global {
         offer?: (id: string) => void
         simulate?: (id: string, stepId?: string) => void
       }
+      onInput?: (listener: (input: unknown) => void) => (() => void) | void
+      resources?: {
+        share?: (file: { name: string; mime: string; bytes: ArrayBuffer | Uint8Array }) => Promise<unknown>
+      }
     }
   }
 }
@@ -40,6 +44,7 @@ const S = {
   trunc: false,
   sortKey: "name" as "name" | "mtime" | "size",
   sortDir: 1 as 1 | -1,
+  maxUpload: 100 * 1024 * 1024,
 }
 
 const store = {
@@ -109,6 +114,12 @@ const L: Record<string, { fr: string; en: string }> = {
   refresh: { fr: "Actualiser", en: "Refresh" },
   newFolderDefault: { fr: "Nouveau dossier", en: "New folder" },
   tour: { fr: "Revoir la visite", en: "Replay tour" },
+  share: { fr: "Partager", en: "Share" },
+  shareCopy: { fr: "Partager une copie", en: "Share a copy" },
+  shared: { fr: "Copie partagée", en: "Copy shared" },
+  shareFailed: { fr: "Partage annulé ou impossible.", en: "Sharing cancelled or unavailable." },
+  shareTooBig: { fr: "Trop volumineux pour le partage (max 25 Mo).", en: "Too large to share (25 MB max)." },
+  sharedTooBig: { fr: "Fichier trop volumineux pour l'aperçu.", en: "File too large to preview." },
 }
 const t = (k: string) => L[k]?.[S.lang] ?? k
 
@@ -134,6 +145,7 @@ const ICONS: Record<string, string> = {
   home: svg('<path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1v-9z"/>'),
   refresh: svg('<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6M20.5 3.5v5h-5"/>'),
   tour: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.2 1-1.2 1.8v.3"/><path d="M12 16.4v.1"/>'),
+  share: svg('<circle cx="18" cy="5.5" r="2.3"/><circle cx="6" cy="12" r="2.3"/><circle cx="18" cy="18.5" r="2.3"/><path d="M8.1 10.9l7.8-4.4M8.1 13.1l7.8 4.4"/>'),
 }
 const folderSvg =
   '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 9h13.5l4 5H43a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z" fill="#f7c74f"/><path d="M3 16h42v24a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V16z" fill="#ffd977"/></svg>'
@@ -359,6 +371,7 @@ function renderToolbar(): void {
   set("btn-rename", n !== 1)
   set("btn-del", n === 0)
   set("btn-download", !oneFile)
+  set("btn-share", !oneFile)
   const bv = el("btn-view")
   bv.innerHTML = `<span class="ic ic-18">${S.view === "grid" ? ICONS.list : ICONS.grid}</span>`
   bv.title = S.view === "grid" ? t("listView") : t("gridView")
@@ -402,7 +415,13 @@ function navigate(rel: string, push = true): void {
 // ---------- actions ----------
 function openEntry(e: Entry): void {
   if (e.dir) navigate(relPath(e.name))
-  else openViewer(relPath(e.name), e.name, S.lang, { showModal, download })
+  else
+    openViewer({ rel: relPath(e.name), name: e.name }, S.lang, {
+      showModal,
+      // the viewer's download button names its file explicitly — never the
+      // current selection, which can change while the window is open
+      download: (rel, name) => downloadRel(rel, name),
+    })
 }
 
 async function downloadRel(rel: string, name: string): Promise<void> {
@@ -425,6 +444,67 @@ async function downloadRel(rel: string, name: string): Promise<void> {
 function download(): void {
   const name = [...S.sel][0]
   if (name) downloadRel(relPath(name), name)
+}
+
+// ---------- files shared with other apps (new file-extension API) ----------
+
+/** The dashboard's per-file cap for shared copies. */
+const SHARE_LIMIT = 25 * 1024 * 1024
+
+type ResourceInput = { name: string; bytes: ArrayBuffer | Uint8Array; mime?: string }
+
+const resQueue: ResourceInput[] = []
+let appReady = false
+
+/** Accept only well-formed resource copies; anything else is ignored. */
+function validResource(input: unknown): ResourceInput | null {
+  if (typeof input !== "object" || input === null) return null
+  const r = input as Record<string, unknown>
+  if (r.kind !== "resource" || typeof r.name !== "string" || r.name.length === 0) return null
+  const b = r.bytes
+  if (!(b instanceof ArrayBuffer) && !(b instanceof Uint8Array)) return null
+  return { name: r.name, bytes: b, mime: typeof r.mime === "string" && r.mime ? r.mime : undefined }
+}
+
+/** Open each queued hand-off in the viewer; oversized ones get one toast. */
+function drainShared(): void {
+  while (resQueue.length) {
+    const res = resQueue.shift()
+    if (!res) continue
+    if (res.bytes.byteLength > S.maxUpload) {
+      toast(t("sharedTooBig"), "err")
+      continue
+    }
+    // display name only — never used as a filesystem path
+    const safeName = res.name.split(/[\\/]/).pop() || res.name
+    openViewer({ name: safeName, bytes: res.bytes, mime: res.mime }, S.lang, { showModal, download })
+  }
+}
+
+/** Share a copy of the selected file with other apps (by extension). */
+async function shareSel(): Promise<void> {
+  const name = [...S.sel][0]
+  if (!name || S.sel.size !== 1) return
+  const entry = S.entries.find((e) => e.name === name)
+  if (!entry || entry.dir) return
+  const share = window.openbot?.resources?.share
+  if (!share) {
+    toast(t("shareFailed"), "err")
+    return
+  }
+  try {
+    const res = await fetch(`api/download?path=${enc(relPath(name))}`)
+    if (!res.ok) throw new Error(res.statusText)
+    const bytes = await res.arrayBuffer()
+    if (bytes.byteLength > SHARE_LIMIT) {
+      toast(t("shareTooBig"), "err")
+      return
+    }
+    await share({ name, mime: res.headers.get("content-type") ?? "application/octet-stream", bytes })
+    toast(t("shared"))
+  } catch {
+    toast(t("shareFailed"), "err")
+  }
 }
 
 async function uploadFiles(files: File[], dir: string): Promise<void> {
@@ -562,7 +642,12 @@ const hideCtx = () => {
 
 function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> {
   const items: Array<{ l: string; ico?: string; fn?: () => void; danger?: boolean } | "sep"> = [{ l: t("open"), ico: "grid", fn: () => openEntry(e) }]
-  if (!e.dir) items.push({ l: t("download"), ico: "down", fn: () => downloadRel(relPath(e.name), e.name) })
+  if (!e.dir) {
+    items.push({ l: t("download"), ico: "down", fn: () => downloadRel(relPath(e.name), e.name) })
+    // sharing hands exactly one copy to another app: offer it only when the
+    // selection is that single file (multi-selections share nothing)
+    if (S.sel.size === 1) items.push({ l: t("shareCopy"), ico: "share", fn: shareSel })
+  }
   items.push("sep", { l: t("cut"), ico: "cut", fn: () => cutCopy("cut") }, { l: t("copy"), ico: "copy", fn: () => cutCopy("copy") })
   if (S.sel.size === 1) {
     const one = [...S.sel][0]
@@ -903,6 +988,7 @@ function bind(): void {
   el("btn-rename").addEventListener("click", doRename)
   el("btn-del").addEventListener("click", doDelete)
   el("btn-download").addEventListener("click", download)
+  el("btn-share").addEventListener("click", shareSel)
   el("btn-upload").addEventListener("click", () => (el("file-input") as HTMLInputElement).click())
   el("file-input").addEventListener("change", (e) => {
     const inp = e.target as HTMLInputElement
@@ -1029,10 +1115,20 @@ function moveSel(key: string): void {
 
 // ---------- boot ----------
 async function boot(): Promise<void> {
+  // Files handed over by other apps ("Ouvrir dans Fichiers"): register the
+  // input bridge first — a resource copy expires after 60 s — and drain the
+  // queue once the app is ready to render.
+  window.openbot?.onInput?.((input: unknown) => {
+    const res = validResource(input)
+    if (!res) return
+    resQueue.push(res)
+    if (appReady) drainShared()
+  })
   try {
-    const info = await api<{ lang: "fr" | "en"; root: string }>("api/info")
+    const info = await api<{ lang: "fr" | "en"; root: string; maxUpload?: number }>("api/info")
     S.lang = info.lang === "en" ? "en" : "fr"
     S.rootLabel = info.root || S.rootLabel
+    if (typeof info.maxUpload === "number" && info.maxUpload > 0) S.maxUpload = info.maxUpload
   } catch {
     /* defaults */
   }
@@ -1052,6 +1148,8 @@ async function boot(): Promise<void> {
   document.title = `${t("appTitle")} — ${S.rootLabel}`
   bind()
   await load()
+  appReady = true
+  drainShared()
 }
 
 boot()
