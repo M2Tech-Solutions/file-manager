@@ -113,6 +113,61 @@ describe("plugin smoke", () => {
     expect(appTs).toContain('data-a="once"')
     expect(appTs).toContain("defaultsFor")
   })
+
+  test("no-app dialog: binary kinds hand off to share, not a bare download offer", () => {
+    const appTs = readFileSync(new URL("./server/app.ts", import.meta.url), "utf8")
+    // the routing intercepts non-previewable files after the stored-default check
+    expect(appTs).toContain('kindOf(e.name) === "binary"')
+    expect(appTs.indexOf("defaultsFor(ext)")).toBeLessThan(appTs.indexOf("openNoAppDialog"))
+    // the dialog carries the explanation, the share hand-off and the download fallback
+    expect(appTs).toContain("noBuiltInApp")
+    expect(appTs).toContain("shareToApp")
+    expect(appTs).toContain('data-a="share"')
+    expect(appTs).toContain('data-a="download"')
+    // one share implementation serves the context menu and the dialog
+    expect(appTs).toContain("async function shareFile(name: string)")
+    expect(appTs).toContain("void shareFile(name)")
+    expect(appTs.match(/resources\?\.share/g)?.length).toBe(1)
+    // both new strings are bilingual
+    for (const key of ["noBuiltInApp", "shareToApp"]) {
+      const re = new RegExp(`${key}: \\{ fr: "[^"]+", en: "[^"]+" \\}`)
+      expect(appTs).toMatch(re)
+    }
+    // archives really are non-previewable (the interception condition is real)
+    expect(kindOf("MAZA-site-final.zip")).toBe("binary")
+    expect(kindOf("photo.png")).not.toBe("binary")
+  })
+
+  test("app hand-off: discovery, embed preview and split-open are feature-checked", () => {
+    const appTs = readFileSync(new URL("./server/app.ts", import.meta.url), "utf8")
+    const serverTs = readFileSync(new URL("./server/server.ts", import.meta.url), "utf8")
+    // list response carries the absolute root for host-verified filepath refs
+    expect(serverTs).toContain("root: rootFor(ctx)")
+    // one cached, self-excluding discovery, only on user actions
+    expect(appTs).toContain(`ob.apps.list({ extension: ext })`)
+    expect(appTs).toContain(`a.pluginId !== "file-manager"`)
+    // feature checks before every bridge call
+    for (const cap of ["apps.list", "apps.open", "apps.render"]) {
+      expect(appTs).toContain(`"${cap}"`)
+    }
+    // filepath refs carry the verified prefix built from the known root
+    expect(appTs).toContain("`filepath:${S.rootAbs}/${rel}`")
+    // embed lifecycle: one live handle, destroyed on close and on already_open
+    expect(appTs).toContain("showModal(win, cleanup)")
+    expect(appTs).toContain("cleanup() // never overwrite a live handle")
+    expect(appTs).toContain("S.embedHandle?.destroy()")
+    expect(appTs).toContain("handle.destroy() // nothing embedded")
+    // file-manager is a caller only — it never subscribes to app opens
+    expect(appTs).not.toContain("apps.onOpen")
+    // binary open routing: stored default → apps.open, else embed → dialog
+    expect(appTs).toContain("await openWithApp(stored, fileRef)")
+    expect(appTs).toContain("await openArchivePreview(e.name, fileRef, apps)")
+    // the two new strings are bilingual
+    for (const key of ["openInPane", "shownInPane"]) {
+      const re = new RegExp(`${key}: \\{ fr: "[^"]+", en: "[^"]+" \\}`)
+      expect(appTs).toMatch(re)
+    }
+  })
 })
 
 describe("framework contract", () => {

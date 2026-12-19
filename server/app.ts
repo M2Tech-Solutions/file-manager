@@ -21,8 +21,41 @@ declare global {
         run(sql: string, params?: unknown[]): Promise<unknown>
         onChange(listener: () => void): (() => void) | void
       }
+      /** Cross-plugin app hand-off (documented openbot.apps API). */
+      system?: { info?: () => Promise<unknown> }
+      supports?: (capability: string) => boolean
+      context?: { embedded?: boolean; params?: Record<string, unknown> | null }
+      apps?: {
+        list?: (query: { extension?: string; format?: string }) => Promise<AppDescriptor[]>
+        open?: (req: {
+          app?: string
+          path?: string
+          params?: Record<string, unknown>
+          extension?: string
+          target?: string
+        }) => Promise<{ status: string; title?: string }>
+        render?: (
+          container: HTMLElement,
+          req: { app?: string; params?: Record<string, unknown> },
+        ) => Promise<EmbedHandle>
+      }
     }
   }
+}
+
+type AppDescriptor = {
+  app?: string
+  pluginId?: string
+  tabId?: string
+  title?: string
+  pluginName?: string
+}
+
+type EmbedHandle = {
+  status: string
+  app?: string
+  destroy(): void
+  update(req: { params?: Record<string, unknown> | null }): Promise<void>
 }
 
 type Entry = { name: string; dir: boolean; size: number; mtime: number }
@@ -46,6 +79,9 @@ const S = {
   hi: 0,
   rootDirs: [] as string[],
   rootLabel: "workspace",
+  rootAbs: "" as string,
+  appCache: new Map<string, AppDescriptor[]>(),
+  embedHandle: null as EmbedHandle | null,
   trunc: false,
   sortKey: "name" as "name" | "mtime" | "size",
   sortDir: 1 as 1 | -1,
@@ -137,6 +173,10 @@ const L: Record<string, { fr: string; en: string }> = {
   defaultSetToast: { fr: "Les fichiers {ext} s'ouvriront avec {app}", en: "{ext} files will open with {app}" },
   appUnavailable: { fr: "Cette application n'est pas disponible ici pour l'instant.", en: "That app is not available here yet." },
   pickerNote: { fr: "L'application par défaut enregistrée n'est pas disponible ici.", en: "The saved default app is not available here." },
+  noBuiltInApp: { fr: "Aucune application intégrée n'ouvre ce type de fichier.", en: "No built-in app opens this file type." },
+  shareToApp: { fr: "Partager vers une application…", en: "Share to another app…" },
+  openInPane: { fr: "Ouvrir en panneau", en: "Open in pane" },
+  shownInPane: { fr: "Affiché dans « {app} » à côté.", en: "Shown in “{app}” beside." },
 }
 const t = (k: string) => L[k]?.[S.lang] ?? k
 
@@ -406,9 +446,12 @@ function renderStatus(): void {
 // ---------- navigation ----------
 async function load(): Promise<void> {
   try {
-    const d = await api<{ entries: Entry[]; truncated?: boolean }>(`api/list?path=${enc(S.cwd)}`)
+    const d = await api<{ entries: Entry[]; truncated?: boolean; root?: string }>(
+      `api/list?path=${enc(S.cwd)}`,
+    )
     S.entries = d.entries
     S.trunc = d.truncated === true
+    if (typeof d.root === "string" && d.root) S.rootAbs = d.root.replace(/\/+$/, "")
     if (S.cwd === "") S.rootDirs = d.entries.filter((e) => e.dir).map((e) => e.name)
     if (S.sel.size) for (const n of [...S.sel]) if (!d.entries.some((e) => e.name === n)) S.sel.delete(n)
     render()
@@ -439,10 +482,27 @@ async function openEntry(e: Entry): Promise<void> {
   }
   const ext = extOfName(e.name)
   const stored = ext ? await defaultsFor(ext) : null
+  const fileRef = fileRefFor(e.name)
   if (stored && stored !== BUILTIN) {
-    // a synced default names another app — invoking it needs the platform
-    // bridge, so show the picker with a calm note (the Windows "app missing" analog)
+    // a synced default names another app ("plugin:tab") — invoke it directly
+    // when the bridge allows; the picker explains calmly otherwise
+    if (fileRef && (await openWithApp(stored, fileRef))) return
     openWithPicker(e.name, ext, true)
+    return
+  }
+  if (kindOf(e.name) === "binary") {
+    // no built-in preview: prefer a live hand-off to a discovered app, then
+    // the share/download dialog — never a bare dead window
+    if (!fileRef) {
+      openNoAppDialog(e.name)
+      return
+    }
+    const apps = await appsForExt(ext)
+    if (apps.length > 0) {
+      await openArchivePreview(e.name, fileRef, apps)
+      return
+    }
+    openNoAppDialog(e.name)
     return
   }
   openViewer({ rel: relPath(e.name), name: e.name }, S.lang, {
@@ -510,12 +570,8 @@ function drainShared(): void {
   }
 }
 
-/** Share a copy of the selected file with other apps (by extension). */
-async function shareSel(): Promise<void> {
-  const name = [...S.sel][0]
-  if (!name || S.sel.size !== 1) return
-  const entry = S.entries.find((e) => e.name === name)
-  if (!entry || entry.dir) return
+/** Share a copy of one file with other apps (by extension). */
+async function shareFile(name: string): Promise<void> {
   const share = window.openbot?.resources?.share
   if (!share) {
     toast(t("shareFailed"), "err")
@@ -534,6 +590,15 @@ async function shareSel(): Promise<void> {
   } catch {
     toast(t("shareFailed"), "err")
   }
+}
+
+/** Share a copy of the selected file with other apps (by extension). */
+function shareSel(): void {
+  const name = [...S.sel][0]
+  if (!name || S.sel.size !== 1) return
+  const entry = S.entries.find((e) => e.name === name)
+  if (!entry || entry.dir) return
+  void shareFile(name)
 }
 
 // ---------- default apps per extension (synced database) ----------
@@ -596,18 +661,28 @@ async function clearDefault(ext: string): Promise<void> {
 }
 
 /**
- * Apps that can open this extension. The platform does not expose other
- * plugins' handler claims to a plugin yet (filed upstream), so the invocable
- * list ships with the built-in viewer; a stored "plugin:command" target still
- * shows up so the choice survives until the bridge lands.
+ * Apps that can open this extension: discovered live apps first (session
+ * cache — refreshed on user actions via appsForExt), then the built-in
+ * viewer; a stored "plugin:tab" target stays listed so the choice survives.
  */
 function appsFor(ext: string): Array<{ id: string; label: string; available: boolean }> {
-  const apps = [{ id: BUILTIN, label: t("builtinViewer"), available: true }]
+  const apps: Array<{ id: string; label: string; available: boolean }> = []
+  for (const a of S.appCache.get(ext) ?? []) {
+    if (a.app && !apps.some((x) => x.id === a.app)) {
+      apps.push({ id: a.app, label: a.title ?? a.pluginName ?? a.app, available: true })
+    }
+  }
+  apps.push({ id: BUILTIN, label: t("builtinViewer"), available: true })
   const stored = S.defaults.get(ext)
   if (stored && stored !== BUILTIN && !apps.some((a) => a.id === stored)) {
     apps.push({ id: stored, label: stored, available: false })
   }
   return apps
+}
+
+/** True when an app id can be invoked with apps.open (not the builtin). */
+function isInvocableApp(ext: string, id: string): boolean {
+  return id !== BUILTIN && (S.appCache.get(ext) ?? []).some((a) => a.app === id)
 }
 
 // ---------- open-with picker (Windows 11 "How do you want to open this?") ----------
@@ -616,6 +691,13 @@ function openWithPicker(name: string, ext: string, unavailable = false): void {
   const apps = appsFor(ext)
   const current = S.defaults.get(ext) ?? ""
   let selected = apps[0]?.id ?? BUILTIN
+  let alive = true
+  // discovery is user-action-driven: refresh, then rebuild the list in place
+  void appsForExt(ext).then((found) => {
+    if (!alive || found.length === 0) return
+    if (!found.some((a) => a.app === selected)) selected = found[0]?.app ?? selected
+    render()
+  })
   const win = document.createElement("div")
   win.className = "dialog picker"
   win.innerHTML = `<div class="dialog-title"></div>
@@ -639,7 +721,9 @@ function openWithPicker(name: string, ext: string, unavailable = false): void {
   const list = win.querySelector(".picker-list") as HTMLElement
   const note = win.querySelector(".picker-note") as HTMLElement
   const clearBtn = win.querySelector(".picker-clear") as HTMLButtonElement
-  const close = showModal(win)
+  const close = showModal(win, () => {
+    alive = false
+  })
 
   const render = () => {
     const storedNow = S.defaults.get(ext) ?? ""
@@ -680,10 +764,20 @@ function openWithPicker(name: string, ext: string, unavailable = false): void {
       toast(t("appUnavailable"), "err")
       return
     }
-    close()
     if (app.id === BUILTIN) {
+      close()
       openViewer({ rel: relPath(name), name }, S.lang, { showModal, download: (rel, n) => downloadRel(rel, n) })
+      return
     }
+    const fileRef = fileRefFor(name)
+    if (!fileRef) {
+      toast(t("appUnavailable"), "err")
+      return
+    }
+    void (async () => {
+      const res = await openWithApp(app.id, fileRef)
+      if (res) close()
+    })()
   }
   win.querySelector('[data-a="once"]')?.addEventListener("click", () => openOnce())
   win.querySelector('[data-a="always"]')?.addEventListener("click", () => {
@@ -699,6 +793,168 @@ function openWithPicker(name: string, ext: string, unavailable = false): void {
     render()
   })
   win.querySelector('[data-a="cancel"]')?.addEventListener("click", close)
+}
+
+// ---------- no built-in app dialog (Windows 11 "this file type" analog) ----------
+
+/**
+ * Shown when a file's extension has no built-in preview: the share hand-off
+ * (compatible apps such as Archives) plus the download fallback.
+ */
+function openNoAppDialog(name: string): void {
+  const win = document.createElement("div")
+  win.className = "dialog no-app"
+  win.innerHTML = `<div class="dialog-title"></div>
+    <div class="dialog-body">
+      <p class="dtext"></p>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn" data-a="cancel"></button>
+      <button class="btn" data-a="download"></button>
+      <button class="btn primary" data-a="share"></button>
+    </div>`
+  ;(win.querySelector(".dialog-title") as HTMLElement).textContent = name
+  ;(win.querySelector(".dtext") as HTMLElement).textContent = t("noBuiltInApp")
+  ;(win.querySelector('[data-a="cancel"]') as HTMLElement).textContent = t("cancel")
+  ;(win.querySelector('[data-a="download"]') as HTMLElement).textContent = t("download")
+  ;(win.querySelector('[data-a="share"]') as HTMLElement).textContent = t("shareToApp")
+  const close = showModal(win)
+  win.querySelector('[data-a="share"]')?.addEventListener("click", () => {
+    close()
+    void shareFile(name)
+  })
+  win.querySelector('[data-a="download"]')?.addEventListener("click", () => {
+    close()
+    downloadRel(relPath(name), name)
+  })
+  win.querySelector('[data-a="cancel"]')?.addEventListener("click", close)
+}
+
+// ---------- app hand-off (openbot.apps: discover, embed, split-open) ----------
+
+/** Host-verified file reference, or null when the root is unknown. */
+export function fileRefFor(name: string): string | null {
+  if (!S.rootAbs) return null
+  const rel = relPath(name).split("\\").join("/")
+  return `filepath:${S.rootAbs}/${rel}`
+}
+
+/**
+ * Apps (other than Fichiers) that handle this extension, session-cached.
+ * Only runs on user actions — never in a listener or loop.
+ */
+async function appsForExt(ext: string): Promise<AppDescriptor[]> {
+  const cached = S.appCache.get(ext)
+  if (cached) return cached
+  const ob = window.openbot
+  if (!ob?.supports?.("apps.list") || typeof ob.apps?.list !== "function") return []
+  try {
+    const all = await ob.apps.list({ extension: ext })
+    const apps = (all ?? []).filter((a) => a.pluginId !== "file-manager" && a.app)
+    S.appCache.set(ext, apps)
+    return apps
+  } catch {
+    return []
+  }
+}
+
+/** Split-opens a discovered app on a file; null on refusal (caller falls back). */
+async function openWithApp(app: string, fileRef: string): Promise<{ status: string; title?: string } | null> {
+  const ob = window.openbot
+  if (!ob?.supports?.("apps.open") || typeof ob.apps?.open !== "function") return null
+  try {
+    return await ob.apps.open({ app, params: { file: fileRef }, target: "split" })
+  } catch (e) {
+    if (isOpenBotAppError(e, "cancelled")) return null
+    toast(t("shareFailed"), "err")
+    return null
+  }
+}
+
+function isOpenBotAppError(e: unknown, code: string): boolean {
+  return typeof e === "object" && e !== null && (e as Record<string, unknown>).code === code
+}
+
+/**
+ * Preview modal embedding the compatible app on the file itself. When the
+ * app is already open in a split pane the host delivers live (no iframe)
+ * and the modal says so instead of duplicating the view.
+ */
+async function openArchivePreview(name: string, fileRef: string, apps: AppDescriptor[]): Promise<void> {
+  const ob = window.openbot
+  const best = apps[0]
+  if (!best?.app) {
+    openNoAppDialog(name)
+    return
+  }
+  const canRender = ob?.supports?.("apps.render") && typeof ob.apps?.render === "function"
+  const canOpen = ob?.supports?.("apps.open") && typeof ob.apps?.open === "function"
+  if (!canRender && !canOpen) {
+    openNoAppDialog(name)
+    return
+  }
+  if (!canRender && canOpen) {
+    await openWithApp(best.app, fileRef)
+    return
+  }
+  const win = document.createElement("div")
+  win.className = "dialog preview-modal"
+  win.innerHTML = `<div class="dialog-title"></div>
+    <div class="dialog-body">
+      <p class="picker-note" hidden></p>
+      <div class="embed-host"></div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn" data-a="close"></button>
+      <button class="btn primary" data-a="pane"></button>
+    </div>`
+  ;(win.querySelector(".dialog-title") as HTMLElement).textContent = name
+  ;(win.querySelector('[data-a="close"]') as HTMLElement).textContent = t("cancel")
+  const paneBtn = win.querySelector('[data-a="pane"]') as HTMLElement
+  paneBtn.textContent = t("openInPane")
+  const note = win.querySelector(".picker-note") as HTMLElement
+  const host = win.querySelector(".embed-host") as HTMLElement
+  const cleanup = () => {
+    S.embedHandle?.destroy()
+    S.embedHandle = null
+  }
+  // onClose covers EVERY close path (button, Esc, overlay) — never leak the handle
+  const close = showModal(win, cleanup)
+  win.querySelector('[data-a="close"]')?.addEventListener("click", () => {
+    cleanup()
+    close()
+  })
+  if (canOpen) {
+    paneBtn.addEventListener("click", () => {
+      void (async () => {
+        const res = best.app ? await openWithApp(best.app, fileRef) : null
+        if (res) {
+          cleanup()
+          close()
+        }
+      })()
+    })
+  } else {
+    paneBtn.hidden = true
+  }
+  try {
+    const handle = await ob!.apps!.render!(host, { app: best.app, params: { file: fileRef } })
+    if (handle.status === "already_open") {
+      host.hidden = true
+      paneBtn.hidden = true
+      note.hidden = false
+      note.textContent = t("shownInPane").replace("{app}", best.title ?? best.pluginName ?? "app")
+      handle.destroy() // nothing embedded — the open pane shows the file
+      return
+    }
+    cleanup() // never overwrite a live handle
+    S.embedHandle = handle
+  } catch (e) {
+    cleanup()
+    close()
+    if (!isOpenBotAppError(e, "file_not_found")) toast(t("shareFailed"), "err")
+    openNoAppDialog(name)
+  }
 }
 
 async function uploadFiles(files: File[], dir: string): Promise<void> {
@@ -897,11 +1153,16 @@ function ctxForEntry(e: Entry): Array<{ l: string; ico?: string; fn?: () => void
     const ext = extOfName(e.name)
     if (ext) {
       const current = S.defaults.get(ext) ?? ""
+      void appsForExt(ext) // refresh the cache; this menu uses what's known
+      const fileRef = fileRefFor(e.name)
       const sub = appsFor(ext).map((a) => ({
         l: a.id === current && current ? `${a.label} — ${t("defaultBadge")}` : a.label,
-        fn: a.available
-          ? () => openViewer({ rel: relPath(e.name), name: e.name }, S.lang, { showModal, download: (rel, n) => downloadRel(rel, n) })
-          : () => toast(t("appUnavailable"), "err"),
+        fn:
+          a.id === BUILTIN
+            ? () => openViewer({ rel: relPath(e.name), name: e.name }, S.lang, { showModal, download: (rel, n) => downloadRel(rel, n) })
+            : a.available && fileRef
+              ? () => void openWithApp(a.id, fileRef)
+              : () => toast(t("appUnavailable"), "err"),
       }))
       sub.push({ l: t("chooseAnotherApp"), fn: () => openWithPicker(e.name, ext) })
       items.push({ l: t("openWith"), ico: "openwith", sub })

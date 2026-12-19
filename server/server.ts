@@ -147,7 +147,7 @@ function listEntries(ctx: PluginRequestContext): Response {
       // broken symlink or unreadable entry: skip it
     }
   }
-  return Response.json({ ok: true, path: relParam(ctx, "path"), entries, truncated })
+  return Response.json({ ok: true, path: relParam(ctx, "path"), root: rootFor(ctx), entries, truncated })
 }
 
 function fileResponse(ctx: PluginRequestContext, rel: string, attachment: boolean): Response {

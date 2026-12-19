@@ -1,4 +1,4 @@
-# DIRECTIVE.md — file-manager v0.5.0
+# DIRECTIVE.md — file-manager v0.6.0
 
 ## 1. Goal & User Story
 
@@ -7,7 +7,7 @@ over this desktop's filesystem: the user opens the **Fichiers** tab and can
 browse, organize, import, download, and preview files by extension. v0.4.0
 adopted the file-extension API (open handlers + share a copy).
 
-**This revision (v0.5.0)** completes the Windows 11 opening experience:
+**Revision v0.5.0 (shipped):** completes the Windows 11 opening experience:
 
 - An **"Ouvrir avec ›" context submenu** on files — like Windows 11: the app
   list ("Visualisateur intégré", then compatible apps) plus **"Choisir une
@@ -21,6 +21,49 @@ adopted the file-extension API (open handlers + share a copy).
   that uses open-bot (the dashboard mirrors this database on each of them).
 - Open routing: double-click / Enter / "Ouvrir" consults the default; the
   built-in viewer is the implicit default for previewable extensions.
+
+**This revision (v0.5.1)** closes the loop the user actually hit: "the plugin
+can't find the .zip reader". The companion **archive-viewer** plugin now
+registers as the dashboard's archive reader (`fileHandlers` + a synced
+Open-with/Send-to destination), so the platform share dialog lists
+**Archives** for `.zip`/`.tar`/… files. Inside File Manager, the missing
+piece was the hand-off gesture: double-clicking a file the built-in viewer
+cannot preview (archives, `.7z`, disk images…) silently fell through to the
+viewer's bare download offer. v0.5.1 intercepts that case: the open action
+shows the Windows-analog **"no built-in app" dialog** — file name, one-line
+explanation, and three actions: **"Partager vers une application…"**
+(the existing `openbot.resources.share` flow, which now offers Archives),
+**"Télécharger"** and **"Annuler"**. No undocumented registry calls: the
+hand-off uses only the shipped share resource, exactly like the context
+menu's "Partager une copie".
+
+**This revision (v0.6.0)** adopts the now-documented `openbot.apps`
+hand-off API (plugin-creator `apps-handoff.md` + the `intent` skill),
+closing the platform gap that shaped v0.5.0:
+
+- **Discovery** — `openbot.apps.list({ extension })` enumerates installed
+  apps that handle an extension (the host merges `fileHandlers` into the
+  registry), sorted with the user's preferred app first. The v0.5.0
+  "registry not visible to plugins" limitation is gone.
+- **Direct open** — `openbot.apps.open({ app, params: { file: "filepath:<abs>"
+  } })` opens the receiving app in a split pane with the file (host-verifies
+  the path first); when the target is already open it delivers live via
+  `apps.onOpen` (`status: "already_open"`, no reload).
+- **Inline preview** — `openbot.apps.render(container, { app, params })`
+  embeds the receiving app in an iframe inside Fichiers; it reuses an
+  already-open split pane instead (`already_open`) and `handle.destroy()`
+  cleans up on close.
+
+The user experience: double-clicking a file the built-in viewer cannot
+preview now shows an **archive preview modal** embedding the compatible app
+(default: Archives) on the file itself, with **"Ouvrir en panneau"** to pop
+it into a split pane; the v0.5.1 no-app dialog (share/download) remains the
+fallback when no app handles the type. The "Ouvrir avec ›" submenu and the
+picker now list the really discovered apps, and a stored default whose
+target is a `"plugin:tab"` id is invoked directly with `apps.open` (the
+Windows default-app behavior v0.5.0 designed for). Server change: one line
+— `GET /api/list` now returns the absolute `root` so the client can build
+host-verified `filepath:` references.
 
 **Platform gap (verified, filed via ob-improve):** third-party apps cannot be
 enumerated or invoked from a plugin today — the host's handler registry
@@ -59,6 +102,66 @@ fork):
   v0.4.0 route table, auth model, handlers, share and resources are untouched.
 - Version `0.5.0`; `minApiVersion` stays `1.1.0`.
 
+**v0.5.1 decisions (the request — "make zips open in Archives" — is clear;
+no user fork):**
+
+- The interception condition is purely client-side and reuses the shipped
+  viewer classifier: `kindOf(name) === "binary"` (the built-in viewer has no
+  inline preview for that extension) AND no stored default target for the
+  extension. Previewable extensions and stored defaults keep the exact
+  v0.5.0 routing.
+- The dialog's share action calls the same one-shot share path as the
+  context menu (`openbot.resources.share` with a ≤ 25 MiB copy fetched from
+  `api/download`), refactored into one `shareFile(name)` helper used by both
+  — no duplicated share logic, no new server routes, no new permissions.
+- Download and Cancel reuse the existing strings/actions; the two new
+  strings (`noBuiltInApp`, `shareToApp`) are bilingual.
+- The "Ouvrir avec ›" submenu, the picker, the synced defaults and the
+  v0.4.0 share/hand-off behavior are untouched ("Partager une copie" already
+  covers the context-menu path).
+- Version `0.5.1`; `minApiVersion` stays `1.1.0`.
+
+**v0.6.0 decisions (the user approved "real Open-with + inline preview";
+the design follows the documented API cards):**
+
+- Discovery is user-action-driven: `apps.list` runs when a binary file is
+  opened or its context menu/picker needs the list, cached per extension in
+  session state (`S.appCache`), self-excluded (`pluginId === "file-manager"`
+  dropped). No polling, no background refresh, no calls without a feature
+  check (`openbot.supports("apps.list" | "apps.open" | "apps.render")`).
+- Absolute `filepath:` refs are built from the new `root` field of
+  `GET /api/list` (cached in `S.rootAbs` on first load): `filepath:` +
+  root + "/" + relPath(name), POSIX-normalized. Missing/empty root → the
+  hand-off features degrade to the v0.5.1 dialog (share/download).
+- **Binary open flow** (`openEntry`, no stored default):
+  `apps.list` → receivers found → `openArchivePreview(name, fileRef, apps)`
+  modal (`.dialog preview-modal` on the existing modal pattern): a container
+  element hosts `apps.render` of the FIRST descriptor; on `already_open`
+  the container is hidden and a localized note says the file is shown in
+  the open pane; footer = "Ouvrir en panneau" (`apps.open` split, same
+  first app; hidden when `apps.open` unsupported) + Fermer;
+  `handle.destroy()` on close. Zero receivers → the v0.5.1 no-app dialog
+  unchanged. The modal body is untrusted-input-safe: only the host-verified
+  `filepath:` string crosses the bridge, nothing is injected into DOM HTML.
+- **Stored defaults become invocable**: a stored target that is not
+  `"builtin"` is treated as a `"plugin:tab"` id and opened with
+  `apps.open({ app: target, params })`; on typed error (unavailable/refused)
+  the picker opens with the existing calm note — never a dead click.
+- **appsFor(ext) gains real apps**: cached descriptors (label = title,
+  available) are prepended to the list; the picker's "Une seule fois"/
+  "Toujours" on a real app uses `apps.open` and stores the `"plugin:tab"`
+  id as before. The submenu/picker structure, tour targets and v0.4.0
+  share behavior are untouched.
+- Anti-loop: `apps.render`/`apps.open`/`handle.update` are only called from
+  explicit user actions, never from `apps.onOpen`/`onContext` listeners;
+  the preview modal keeps ONE active handle (`S.embedHandle`), destroyed on
+  close and before re-render.
+- Manifest: version `0.6.0` only — the `apps.*` bridges are host
+  capabilities, feature-checked at runtime, no new permissions.
+- Out of scope (v0.6.0): intents (`data.*`) — `apps.open/render` covers the
+  file hand-off without consent-dialog round-trips; sending data back to
+  Fichiers from other apps stays on the existing resource path.
+
 **Out of Scope:** invoking third-party apps (platform bridge — filed
 upstream), host-registry integration, per-file (vs per-extension) overrides,
 "Rechercher une application" store flow, editing the v0.4.0 share/hand-off
@@ -82,13 +185,34 @@ experience. Surfaces touched:
 
 ## 4. Architecture, Navigation Map & File Plan
 
-Files (repo root): `open-bot.plugin.json` (updated), `DIRECTIVE.md` (this
-file, NOT in `files[]`), `server/app.ts` (extended), `server/styles.css`
-(new styles), `server/index.html` (unchanged — the dialog and submenu are
-built in app.ts like the existing modals/context menu), `server/server.ts` +
-`server/viewer.ts` + `tour.json` + `paths.test.ts` + `server.test.ts`
-(unchanged), `smoke.test.ts` (extended), `README.md` (updated), `CONFIG.md`,
-`tsconfig.json` (kept out of `files[]`).
+Files (repo root): `open-bot.plugin.json` (version bump only),
+`DIRECTIVE.md` (this file, NOT in `files[]`), `server/app.ts` (extended),
+`smoke.test.ts` (extended); `server/viewer.ts`, `server/index.html`,
+`server/styles.css`, `server/server.ts`, `tour.json`, `paths.test.ts`,
+`server.test.ts`, `README.md`, `CONFIG.md`, `tsconfig.json` (unchanged —
+the dialog reuses the existing `.dialog` styles like every other modal).
+
+`server/app.ts` additions (v0.5.1):
+
+- **Strings** — `noBuiltInApp` ("Aucune application intégrée n'ouvre ce type
+  de fichier." / "No built-in app opens this file type."), `shareToApp`
+  ("Partager vers une application…" / "Share to another app…").
+- **`shareFile(name)`** — the body of the former `shareSel` (fetch
+  `api/download`, cap check, `openbot.resources.share`, existing toasts);
+  `shareSel` becomes a one-line wrapper over it.
+- **`openNoAppDialog(name)`** — in-page modal on the existing `.dialog`
+  pattern (textContent-only, `showModal`, Esc/overlay cancel): title = file
+  name, body = `noBuiltInApp`, footer = "Partager vers une application…"
+  (primary → close then `void shareFile(name)`), "Télécharger" (→
+  `downloadRel`), "Annuler".
+- **Open routing** — `openEntry` on a file with `kindOf(name) === "binary"`
+  and no stored default opens `openNoAppDialog` instead of the viewer's
+  bare download offer; every other path is byte-for-byte the v0.5.0 flow.
+
+v0.6.0 file delta: `open-bot.plugin.json` (version), `server/server.ts`
+(one field: `GET /api/list` returns `root: rootFor(ctx)` alongside
+`ok/path/entries/truncated` — same route, same auth), `server/app.ts`
+(hand-off client), `smoke.test.ts` (extended). All other files unchanged.
 
 `server/app.ts` additions:
 
@@ -149,6 +273,16 @@ Everything from v0.4.0 is preserved. New states:
 - **Anti-loop**: one `db.get` per open action with a cache; `onChange` only
   invalidates the cache; no polling, no reloads, no writes without an explicit
   Toujours / clear click.
+- **No-app dialog (v0.5.1)**: one dialog per open action of a non-previewable
+  file; its share button runs the same single-shot share as the context menu
+  (bounded 25 MiB fetch → `resources.share`, one toast on result). No
+  auto-retry, no listeners, no background work.
+- **Archive preview modal (v0.6.0)**: the embedded app renders inside the
+  modal container; `already_open` collapses to a localized note (the file
+  lives in the open split pane). Closing destroys the embed handle exactly
+  once. Modal is keyboard-escapable like every other dialog, and the split
+  button follows `apps.open` support. In-app strings for the two new
+  actions (`openInPane`, `shownInPane`) are bilingual.
 - Responsiveness: the flyout and dialog position within viewport bounds
   (existing clamp math); desktop, split-pane (~400px) and mobile (390×844)
   stay overflow-free — verified live.
@@ -170,6 +304,19 @@ recorded.
    picker (`always`/`justOnce` buttons), the submenu (`chooseAnotherApp`),
    upsert/clear SQL on the declared table only, `db` feature-checks with an
    in-memory fallback, and the open routing consults the stored default.
+   v0.5.1 adds: `openEntry` routes `kindOf === "binary"` files (no stored
+   default) to the no-app dialog carrying `noBuiltInApp` +
+   `shareToApp` + a download action; `shareFile` is the single share
+   implementation shared by the context menu and the dialog; both new
+   strings are bilingual.
+   v0.6.0 adds: `GET /api/list` returns the absolute `root` (auth
+   unchanged); discovery is cached and self-excluding with feature checks
+   before every `apps.list/open/render` call; `filepath:` refs build from
+   the cached root; the preview modal keeps ONE embed handle destroyed on
+   close (and immediately on `already_open`); a stored `plugin:tab` default
+   opens with `apps.open`; file-manager never subscribes to `apps.onOpen`
+   (caller only); `openInPane`/`shownInPane` are bilingual; the smoke test
+   pins all of the above in source.
 2. `server.test.ts` + `paths.test.ts`: unchanged and green (server untouched).
 3. Ladder: sandboxed `tsc --noEmit` + `bun test`; `ob-plugin compat-test`;
    `ob-plugin test`; `ob-plugin validate`; `ob-plugin doctor` (local gates
