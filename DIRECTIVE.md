@@ -1,4 +1,4 @@
-# DIRECTIVE.md — file-manager v0.6.0
+# DIRECTIVE.md — file-manager v0.6.1
 
 ## 1. Goal & User Story
 
@@ -64,6 +64,12 @@ target is a `"plugin:tab"` id is invoked directly with `apps.open` (the
 Windows default-app behavior v0.5.0 designed for). Server change: one line
 — `GET /api/list` now returns the absolute `root` so the client can build
 host-verified `filepath:` references.
+
+**This revision (v0.6.1)** is a repackaging release only: version bump, no
+code change. The marketplace's archive/manifest binding for v0.6.0 came out
+inconsistent (install refused with a 409 manifest mismatch despite a passing
+review; filed upstream via ob-improve), so v0.6.1 reissues the exact
+approved v0.6.0 code under a fresh tag.
 
 **Platform gap (verified, filed via ob-improve):** third-party apps cannot be
 enumerated or invoked from a plugin today — the host's handler registry
